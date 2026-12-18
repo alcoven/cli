@@ -2,7 +2,7 @@
 // Zero-dependency local CLI for Alcoven projects over Streamable HTTP MCP,
 // plus instant offline pre-push rule checks (`alcoven check`).
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CliError, extractCommand, parseFlags, splitCsv } from "../src/args.mjs";
@@ -541,7 +541,10 @@ export async function runCli(argv, options = {}) {
   }
 }
 
-const isMain = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
+const canonical = (p) => {
+  try { return realpathSync(p); } catch { return resolve(p); }
+};
+const isMain = process.argv[1] && canonical(fileURLToPath(import.meta.url)) === canonical(process.argv[1]);
 if (isMain) {
   const code = await runCli(process.argv.slice(2));
   process.exit(code);
