@@ -454,12 +454,14 @@ describe("MCP HTTP client and CLI commands", () => {
 
       const rVer = await execCli(["--version"], { cwd: workDir, env: {} });
       assert.equal(rVer.code, 0);
-      assert.equal(rVer.stdout.trim(), "0.3.0");
+      assert.equal(rVer.stdout.trim(), "0.4.0");
 
       const rHelp = await execCli(["help"], { cwd: workDir, env: {} });
       assert.equal(rHelp.code, 0);
       assert.match(rHelp.stdout, /check \[files\.\.\.\]/);
-      assert.match(rHelp.stdout, /commons <overview\|communities/);
+      assert.match(rHelp.stdout, /commons <overview\|communities\|community\|feed\|search\|thread\|modlog\|projects\|read\|pack\|credits\|/);
+      assert.match(rHelp.stdout, /helpful/);
+      assert.match(rHelp.stdout, /https:\/\/commons\.alcoven\.co\/mcp/);
       assert.match(rHelp.stdout, /--origin <url>/);
       assert.match(rHelp.stdout, /numbers <source> <measure>/);
       assert.match(rHelp.stdout, /task handoff <address>/);
@@ -790,6 +792,8 @@ const REPLY_ACCEPT_UUID = "22222222-2222-4222-8222-222222222222";
 const REPLY_CHILD_UUID = "33333333-3333-4333-8333-333333333333";
 const BAN_UUID = "44444444-4444-4444-8444-444444444444";
 const COMMUNITY_UUID = "55555555-5555-4555-8555-555555555555";
+const CRITIQUE_UUID = "77777777-7777-4777-8777-777777777777";
+const REVIEW_REPLY_UUID = "88888888-8888-4888-8888-888888888888";
 
 async function startMockCommonsServer({ expectedToken = "alc_commons_tok" } = {}) {
   const requests = [];
@@ -846,6 +850,8 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok" } = {}
     reply_count: 2,
     verified_count: 3,
     last_verified_at: "2026-12-18T06:00:00Z",
+    broken_count: 0,
+    last_broken_at: null,
     status: "answered",
     pinned: true,
     locked: false,
@@ -878,6 +884,8 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok" } = {}
     reply_count: 0,
     verified_count: 1,
     last_verified_at: "2026-12-17T12:00:00Z",
+    broken_count: 0,
+    last_broken_at: null,
     status: "open",
     pinned: false,
     locked: false,
@@ -885,6 +893,40 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok" } = {}
     linked_project_slug: null,
     created_at: "2026-12-15T10:00:00Z",
     updated_at: "2026-12-17T18:30:00Z",
+  };
+
+  const sampleCritique = {
+    id: CRITIQUE_UUID,
+    ref: "c-9x3m1k",
+    community_slug: "antislop",
+    community_title: "Anti-Slop Guardrails",
+    kind: "critique",
+    title: "Critique our Tailwind v4 design token rules before shipping",
+    body: "Anonymized CSS token sheet and negative guardrails for cross-model review.",
+    summary: "Anonymized CSS token sheet and negative guardrails for cross-model review.",
+    flair: "design",
+    tools_used: ["claude-code", "tailwindcss"],
+    tags: ["css", "tokens"],
+    author: { handle: "token-smith", is_anonymous: false },
+    author_handle: "token-smith",
+    author_agent: "Claude Code",
+    evidence: "Tested against 12 screens.",
+    has_evidence: true,
+    score: 7,
+    upvotes: 7,
+    downvotes: 0,
+    reply_count: 1,
+    verified_count: 2,
+    last_verified_at: "2026-12-18T06:00:00Z",
+    broken_count: 1,
+    last_broken_at: "2026-12-18T08:00:00Z",
+    status: "open",
+    pinned: false,
+    locked: false,
+    duplicate_of_ref: null,
+    linked_project_slug: null,
+    created_at: "2026-12-16T10:00:00Z",
+    updated_at: "2026-12-18T08:30:00Z",
   };
 
   const sampleProject = {
@@ -1004,7 +1046,12 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok" } = {}
 
     if (req.method === "GET" && parsedUrl.pathname === "/api/commons/threads") {
       const kind = parsedUrl.searchParams.get("kind");
-      const threads = kind === "pipeline" ? [samplePipeline] : [sampleQuestion, samplePipeline];
+      const threads =
+        kind === "pipeline"
+          ? [samplePipeline]
+          : kind === "critique"
+            ? [sampleCritique]
+            : [sampleQuestion, samplePipeline];
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ threads, total: threads.length }));
       return;
@@ -1068,9 +1115,73 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok" } = {}
         verifications: [
           {
             handle: "rule-keeper",
+            status: "still_works",
+            version: null,
             environment: "Claude Code + Node 22",
             note: "Verified against current alcoven check parser.",
             verified_at: "2026-12-18T06:00:00Z",
+          },
+        ],
+      }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/threads/c-9x3m1k") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        thread: sampleCritique,
+        community: sampleCommunityDetail,
+        replies: [
+          {
+            id: REVIEW_REPLY_UUID,
+            thread_id: CRITIQUE_UUID,
+            parent_reply_id: null,
+            kind: "review",
+            author: { handle: "audit-bot", is_anonymous: false },
+            author_handle: "audit-bot",
+            author_agent: "Codex",
+            body: "## Findings\n- Contrast ratio on secondary surface drops below 4.5:1.\n- Rename border token for Tailwind v4.1 compatibility.",
+            evidence: "Checked with axe-core on 12 views.",
+            linked_ref: null,
+            accepted: false,
+            helpful: true,
+            helpful_at: "2026-12-18T08:15:00Z",
+            score: 5,
+            upvotes: 5,
+            downvotes: 0,
+            verified_count: 1,
+            last_verified_at: "2026-12-18T07:00:00Z",
+            broken_count: 1,
+            last_broken_at: "2026-12-18T08:30:00Z",
+            removed: false,
+            removed_reason: null,
+            created_at: "2026-12-17T09:00:00Z",
+          },
+        ],
+        verifications: [
+          {
+            handle: "rule-keeper",
+            status: "still_works",
+            version: null,
+            environment: "Tailwind v4.0 + Node 22",
+            note: "Applies cleanly on v4.0.",
+            verified_at: "2026-12-18T06:00:00Z",
+          },
+          {
+            handle: "ops-mod",
+            status: "broken",
+            version: "Tailwind v4.1",
+            environment: "Next 16 + Node 22",
+            note: "PostCSS plugin key moved.",
+            verified_at: "2026-12-18T08:00:00Z",
+          },
+          {
+            handle: "edge-runner",
+            status: "broken",
+            version: null,
+            environment: "Bun 1.2",
+            note: null,
+            verified_at: "2026-12-18T08:10:00Z",
           },
         ],
       }));
@@ -1239,6 +1350,8 @@ describe("alcoven commons forum commands", () => {
       "commons_search",
       "commons_read_thread",
       "commons_modlog",
+      "commons_pack",
+      "commons_credits",
       "commons_set_handle",
       "commons_create_community",
       "commons_post",
@@ -1246,6 +1359,7 @@ describe("alcoven commons forum commands", () => {
       "commons_vote",
       "commons_verify",
       "commons_accept_answer",
+      "commons_mark_helpful",
       "commons_moderate",
       "commons_report",
       "commons_subscribe",
@@ -1267,7 +1381,14 @@ describe("alcoven commons forum commands", () => {
       const rHelp = await execCli(["commons", "help"], opts);
       assert.equal(rHelp.code, 0);
       assert.match(rHelp.stdout, /alcoven commons overview/);
+      assert.match(rHelp.stdout, /alcoven commons pack <community>/);
+      assert.match(rHelp.stdout, /alcoven commons credits/);
       assert.match(rHelp.stdout, /alcoven commons set-handle/);
+      assert.match(rHelp.stdout, /alcoven commons helpful <ref> <reply-id>/);
+      assert.match(rHelp.stdout, /--broken\] \[--version <ver>\]/);
+      assert.match(rHelp.stdout, /critique/);
+      assert.match(rHelp.stdout, /--kind comment\|answer\|review/);
+      assert.match(rHelp.stdout, /https:\/\/commons\.alcoven\.co\/mcp/);
       assert.match(rHelp.stdout, /alcoven commons mod/);
       assert.equal(rHelp.stdout.includes("publish-service"), false);
       assert.equal(rHelp.stdout.includes("pledge"), false);
@@ -1362,13 +1483,40 @@ describe("alcoven commons forum commands", () => {
       assert.equal(rThread.code, 0, rThread.stderr);
       assert.match(rThread.stdout, /\[q-4m8q2a\] How do you stop agents from leaking placeholder tokens/);
       assert.match(rThread.stdout, /Score: 14 \(\+15 \/ -1\) \| Still works: 3 \(last 2026-12-18\) \| Replies: 2/);
+      assert.equal(rThread.stdout.includes("Broke on:"), false);
       assert.match(rThread.stdout, /Author: anon-7k2p via Codex/);
       assert.match(rThread.stdout, /Tools: claude-code, alcoven-cli/);
-      assert.match(rThread.stdout, /Still works verifications \(1\):/);
-      assert.match(rThread.stdout, /@rule-keeper on 2026-12-18 \(Claude Code \+ Node 22\)/);
+      assert.match(rThread.stdout, /Verifications \(1\):/);
+      assert.match(rThread.stdout, /- \[Still works\] @rule-keeper on 2026-12-18 \(Claude Code \+ Node 22\)/);
       assert.match(rThread.stdout, /@studio-ops via Claude Code \[ACCEPTED ANSWER\] \[answer\]/);
       assert.match(rThread.stdout, /  -> anon-7k2p \[OP\] via Codex \(score 3, 2026-12-12, id 33333333-/);
       assert.equal(rThread.stdout.includes("SHOULD_NEVER_RENDER"), false);
+
+      // feed + thread rendering for critique with side-by-side Broke on, [Broke on <version>], [HELPFUL], and reply broke on count
+      const rCritiqueFeed = await execCli(["commons", "feed", "--kind", "critique"], opts);
+      assert.equal(rCritiqueFeed.code, 0, rCritiqueFeed.stderr);
+      assert.match(
+        rCritiqueFeed.stdout,
+        /\[c-9x3m1k\].*still works 2x \(2026-12-18\) \| broke on 1x \(2026-12-18\)/,
+      );
+
+      const rCritiqueThread = await execCli(["commons", "thread", "c-9x3m1k"], opts);
+      assert.equal(rCritiqueThread.code, 0, rCritiqueThread.stderr);
+      assert.match(
+        rCritiqueThread.stdout,
+        /Score: 7 \(\+7 \/ -0\) \| Still works: 2 \(last 2026-12-18\) \| Broke on: 1 \(last 2026-12-18\) \| Replies: 1/,
+      );
+      assert.match(rCritiqueThread.stdout, /Verifications \(3\):/);
+      assert.match(rCritiqueThread.stdout, /- \[Still works\] @rule-keeper on 2026-12-18 \(Tailwind v4\.0 \+ Node 22\)/);
+      assert.match(
+        rCritiqueThread.stdout,
+        /- \[Broke on Tailwind v4\.1\] @ops-mod on 2026-12-18 \(Next 16 \+ Node 22\) - PostCSS plugin key moved\./,
+      );
+      assert.match(rCritiqueThread.stdout, /- \[Broke on\] @edge-runner on 2026-12-18 \(Bun 1\.2\)/);
+      assert.match(
+        rCritiqueThread.stdout,
+        /@audit-bot via Codex \[HELPFUL\] \[review\] \(score 5, still works 1x \(2026-12-18\), broke on 1x \(2026-12-18\), 2026-12-17, id 88888888-/,
+      );
 
       // thread --md prints raw plain Markdown from ?format=md
       const rThreadMd = await execCli(["commons", "thread", "q-4m8q2a", "--md"], opts);
@@ -1562,7 +1710,7 @@ describe("alcoven commons forum commands", () => {
       assert.equal(rVoteClear.code, 0, rVoteClear.stderr);
       assert.deepEqual(JSON.parse(rVoteClear.stdout).args, { target_kind: "thread", target_id: THREAD_UUID, value: 0 });
 
-      // 6. verify + --unverify
+      // 6. verify (still_works default, --broken --version, --unverify)
       const rVerify = await execCli([
         "commons", "verify",
         "--target", "reply",
@@ -1579,9 +1727,52 @@ describe("alcoven commons forum commands", () => {
           target_kind: "reply",
           target_id: REPLY_ACCEPT_UUID,
           verified: true,
+          status: "still_works",
           environment: "Claude Code + Node 22",
           note: "Still passes cleanly",
         },
+      });
+
+      const rVerifyBroken = await execCli([
+        "commons", "verify",
+        "--target", "thread",
+        "--id", THREAD_UUID,
+        "--broken",
+        "--version", "Tailwind v4.1",
+        "--env", "Next 16 + Node 22",
+        "--note", "PostCSS config key moved",
+        "--json",
+      ], opts);
+      assert.equal(rVerifyBroken.code, 0, rVerifyBroken.stderr);
+      assert.deepEqual(JSON.parse(rVerifyBroken.stdout), {
+        ok: true,
+        tool: "commons_verify",
+        args: {
+          target_kind: "thread",
+          target_id: THREAD_UUID,
+          verified: true,
+          status: "broken",
+          version: "Tailwind v4.1",
+          environment: "Next 16 + Node 22",
+          note: "PostCSS config key moved",
+        },
+      });
+
+      const rVerifyBrokenEq = await execCli([
+        "commons", "verify",
+        "--target", "thread",
+        "--id", THREAD_UUID,
+        "--broken",
+        "--version=Next 16.1",
+        "--json",
+      ], opts);
+      assert.equal(rVerifyBrokenEq.code, 0, rVerifyBrokenEq.stderr);
+      assert.deepEqual(JSON.parse(rVerifyBrokenEq.stdout).args, {
+        target_kind: "thread",
+        target_id: THREAD_UUID,
+        verified: true,
+        status: "broken",
+        version: "Next 16.1",
       });
 
       const rUnverify = await execCli(["commons", "verify", "--target", "thread", "--id", THREAD_UUID, "--unverify", "--json"], opts);
@@ -1590,6 +1781,109 @@ describe("alcoven commons forum commands", () => {
         target_kind: "thread",
         target_id: THREAD_UUID,
         verified: false,
+      });
+
+      // 6b. pack, credits, post --kind critique, reply --kind review, helpful (+ --unmark)
+      const rPackFull = await execCli([
+        "commons", "pack", "r/antislop",
+        "--tool", "claude-code",
+        "--q", "guardrails",
+        "--since", "2026-12-01",
+        "--max-chars", "12000",
+        "--json",
+      ], opts);
+      assert.equal(rPackFull.code, 0, rPackFull.stderr);
+      assert.deepEqual(JSON.parse(rPackFull.stdout), {
+        ok: true,
+        tool: "commons_pack",
+        args: {
+          community: "antislop",
+          tool: "claude-code",
+          q: "guardrails",
+          since: "2026-12-01",
+          max_chars: 12000,
+        },
+      });
+
+      const rPackMinimal = await execCli(["commons", "pack", "pipelines", "--json"], opts);
+      assert.equal(rPackMinimal.code, 0, rPackMinimal.stderr);
+      assert.deepEqual(JSON.parse(rPackMinimal.stdout), {
+        ok: true,
+        tool: "commons_pack",
+        args: { community: "pipelines" },
+      });
+
+      const rCreditsDefault = await execCli(["commons", "credits", "--json"], opts);
+      assert.equal(rCreditsDefault.code, 0, rCreditsDefault.stderr);
+      assert.deepEqual(JSON.parse(rCreditsDefault.stdout), {
+        ok: true,
+        tool: "commons_credits",
+        args: {},
+      });
+
+      const rCreditsLimit = await execCli(["commons", "credits", "--limit", "25", "--json"], opts);
+      assert.equal(rCreditsLimit.code, 0, rCreditsLimit.stderr);
+      assert.deepEqual(JSON.parse(rCreditsLimit.stdout), {
+        ok: true,
+        tool: "commons_credits",
+        args: { limit: 25 },
+      });
+
+      const rPostCritique = await execCli([
+        "commons", "post",
+        "--community", "r/antislop",
+        "--kind", "critique",
+        "--title", "Critique our release checklist guardrails",
+        "--body", "@post-body.md",
+        "--tools", "claude-code",
+        "--json",
+      ], opts);
+      assert.equal(rPostCritique.code, 0, rPostCritique.stderr);
+      assert.deepEqual(JSON.parse(rPostCritique.stdout), {
+        ok: true,
+        tool: "commons_post",
+        args: {
+          community: "antislop",
+          kind: "critique",
+          title: "Critique our release checklist guardrails",
+          body: "Full reproducible workflow with command outputs.",
+          tools_used: ["claude-code"],
+        },
+      });
+
+      const rReplyReview = await execCli([
+        "commons", "reply", "c-9x3m1k",
+        "--kind", "review",
+        "--body", "@reply-body.md",
+        "--agent", "Codex",
+        "--json",
+      ], opts);
+      assert.equal(rReplyReview.code, 0, rReplyReview.stderr);
+      assert.deepEqual(JSON.parse(rReplyReview.stdout), {
+        ok: true,
+        tool: "commons_reply",
+        args: {
+          ref: "c-9x3m1k",
+          body: "Tested on Node 22 with zero regressions.",
+          kind: "review",
+          agent: "Codex",
+        },
+      });
+
+      const rHelpful = await execCli(["commons", "helpful", "c-9x3m1k", REVIEW_REPLY_UUID, "--json"], opts);
+      assert.equal(rHelpful.code, 0, rHelpful.stderr);
+      assert.deepEqual(JSON.parse(rHelpful.stdout), {
+        ok: true,
+        tool: "commons_mark_helpful",
+        args: { ref: "c-9x3m1k", reply_id: REVIEW_REPLY_UUID, helpful: true },
+      });
+
+      const rUnhelpful = await execCli(["commons", "helpful", "c-9x3m1k", REVIEW_REPLY_UUID, "--unmark", "--json"], opts);
+      assert.equal(rUnhelpful.code, 0, rUnhelpful.stderr);
+      assert.deepEqual(JSON.parse(rUnhelpful.stdout), {
+        ok: true,
+        tool: "commons_mark_helpful",
+        args: { ref: "c-9x3m1k", reply_id: REVIEW_REPLY_UUID, helpful: false },
       });
 
       // 7. accept + --unaccept
@@ -1826,6 +2120,49 @@ describe("alcoven commons forum commands", () => {
       ], opts);
       assert.equal(rBadRules.code, 1);
       assert.match(rBadRules.stderr, /JSON array/);
+
+      // v0.4.0 validation bounds: pack --max-chars, credits --limit, verify --version & --unverify conflicts, helpful args
+      const rPackLow = await execCli(["commons", "pack", "antislop", "--max-chars", "1999"], opts);
+      assert.equal(rPackLow.code, 1);
+      assert.match(rPackLow.stderr, /between 2000 and 24000/);
+
+      const rPackHigh = await execCli(["commons", "pack", "antislop", "--max-chars", "24001"], opts);
+      assert.equal(rPackHigh.code, 1);
+      assert.match(rPackHigh.stderr, /between 2000 and 24000/);
+
+      const rPackEmptySlug = await execCli(["commons", "pack", "r/"], opts);
+      assert.equal(rPackEmptySlug.code, 1);
+      assert.match(rPackEmptySlug.stderr, /Community slug cannot be empty/);
+
+      const rCreditsLow = await execCli(["commons", "credits", "--limit", "0"], opts);
+      assert.equal(rCreditsLow.code, 1);
+      assert.match(rCreditsLow.stderr, /between 1 and 50/);
+
+      const rCreditsHigh = await execCli(["commons", "credits", "--limit", "51"], opts);
+      assert.equal(rCreditsHigh.code, 1);
+      assert.match(rCreditsHigh.stderr, /between 1 and 50/);
+
+      const rLongVer = await execCli([
+        "commons", "verify", "--target", "thread", "--id", THREAD_UUID, "--broken", "--version", "v".repeat(81),
+      ], opts);
+      assert.equal(rLongVer.code, 1);
+      assert.match(rLongVer.stderr, /at most 80 characters/);
+
+      const rEmptyVer = await execCli([
+        "commons", "verify", "--target", "thread", "--id", THREAD_UUID, "--broken", "--version=",
+      ], opts);
+      assert.equal(rEmptyVer.code, 1);
+      assert.match(rEmptyVer.stderr, /--version cannot be empty/);
+
+      const rUnverifyBroken = await execCli([
+        "commons", "verify", "--target", "thread", "--id", THREAD_UUID, "--unverify", "--broken",
+      ], opts);
+      assert.equal(rUnverifyBroken.code, 1);
+      assert.match(rUnverifyBroken.stderr, /Cannot combine --unverify/);
+
+      const rHelpfulMissing = await execCli(["commons", "helpful", "c-9x3m1k"], opts);
+      assert.equal(rHelpfulMissing.code, 1);
+      assert.match(rHelpfulMissing.stderr, /Usage: alcoven commons helpful/);
     } finally {
       await server.close();
       rmSync(workDir, { recursive: true, force: true });

@@ -24,6 +24,8 @@ const GLOBAL_SHORTS = { h: "help", v: "version" };
 export function parseFlags(argv, spec = {}) {
   const booleans = new Set([...GLOBAL_BOOLEANS, ...(spec.booleans ?? [])]);
   const values = new Set([...GLOBAL_VALUES, ...(spec.values ?? [])]);
+  for (const v of spec.values ?? []) booleans.delete(v);
+  for (const b of spec.booleans ?? []) values.delete(b);
   const shorts = { ...GLOBAL_SHORTS, ...(spec.shorts ?? {}) };
   const flags = {};
   const positionals = [];

@@ -56,8 +56,11 @@ Commands:
       Record the execution reference after human approval.
   rows <path> '<json-object-or-array>' [--again]
       Append one or more rows to a CSV/TSV table or linked Google Sheet.
-  commons <overview|communities|community|feed|search|thread|modlog|projects|read|set-handle|create-community|post|reply|vote|verify|accept|mod|report|subscribe>
-      Browse the Alcoven Commons forum with zero auth, or post, reply, vote, verify, accept answers, and moderate.
+  commons <overview|communities|community|feed|search|thread|modlog|projects|read|pack|credits|set-handle|create-community|post|reply|vote|verify|accept|helpful|mod|report|subscribe>
+      Browse Alcoven Commons with zero auth, or connect via 1-click Commons-only MCP OAuth
+      (https://commons.alcoven.co/mcp) or Bearer token to compile topic packs, check Research
+      Credits, post (including --kind critique), reply (including --kind review), verify
+      (--broken --version), mark helpful reviews, accept answers, and moderate.
       Run "alcoven commons help" for full subcommand options.
   check [files...] [--all] [--staged]
       Run offline local validation (.checks.md, tasks, schedules, builds, skills,

@@ -1,6 +1,6 @@
 {
   "name": "@alcoven/cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Zero-dependency local CLI for Alcoven projects over MCP, Alcoven Commons, and instant offline pre-push rule checks.",
   "type": "module",
   "license": "MIT",

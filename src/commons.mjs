@@ -15,10 +15,10 @@ import {
 import { resolveCommonsConfig, resolveCommonsOrigin, VERSION } from "./config.mjs";
 import { callMcpTool, formatToolResult } from "./mcp-client.mjs";
 
-const POST_KINDS = new Set(["question", "pipeline", "anti-slop", "field-note", "discussion"]);
+const POST_KINDS = new Set(["question", "pipeline", "anti-slop", "field-note", "discussion", "critique"]);
 const SORT_MODES = new Set(["hot", "new", "top", "unanswered"]);
 const THREAD_STATUSES = new Set(["open", "answered", "closed"]);
-const REPLY_KINDS = new Set(["comment", "answer", "field-note", "reply"]);
+const REPLY_KINDS = new Set(["comment", "answer", "review", "field-note", "reply"]);
 const VOTE_TARGETS = new Set(["thread", "reply"]);
 const REPORT_TARGETS = new Set(["thread", "reply", "community", "project"]);
 const REPORT_REASONS = new Set([
@@ -60,16 +60,17 @@ Read commands (zero auth, defaults to https://commons.alcoven.co):
   alcoven commons communities [--origin <url>] [--json]
       List active r/<slug> communities with post/member counts and descriptions.
   alcoven commons community <slug> [--sort hot|new|top|unanswered]
-      [--kind question|pipeline|anti-slop|field-note|discussion] [--flair <f>]
+      [--kind question|pipeline|anti-slop|field-note|discussion|critique] [--flair <f>]
       [--tool <t>] [--status open|answered|closed] [--q <query>] [--since <iso>]
       [--limit N] [--json]
       Show one community's rules, moderators, pinned wiki preview, and posts.
-  alcoven commons feed [--community <slug>] [--kind question|pipeline|anti-slop|field-note|discussion]
+  alcoven commons feed [--community <slug>]
+      [--kind question|pipeline|anti-slop|field-note|discussion|critique]
       [--flair <f>] [--tool <t>] [--status open|answered|closed] [--q <query>]
       [--sort hot|new|top|unanswered] [--since <iso>] [--limit N] [--json]
       Browse or search forum threads across communities (alias: search).
   alcoven commons thread <ref> [--md] [--json]
-      Read a full thread with score, tools, accepted answer, nested replies, and Still works checks.
+      Read a full thread with score, tools, accepted answer, nested replies, and Still works / Broke on checks.
       Pass --md to print the raw plain Markdown permalink (?format=md).
   alcoven commons modlog [--community <slug>] [--limit N] [--json]
       Read the public append-only moderation log (site-wide or for one community).
@@ -78,29 +79,38 @@ Read commands (zero auth, defaults to https://commons.alcoven.co):
   alcoven commons read <slug> [path] [--q <query>] [--json]
       List open files or read one document from a public living project.
 
-Write commands (authenticated via ALCOVEN_TOKEN, ~/.config/alcoven/token, or git credentials):
+Authenticated commands (1-click Commons-only MCP OAuth on https://commons.alcoven.co/mcp with
+commons scope and zero private project access, or Bearer token via ALCOVEN_TOKEN,
+~/.config/alcoven/token, or git credentials):
+  alcoven commons pack <community> [--tool <t>] [--q <query>] [--since <iso>]
+      [--max-chars <2000-24000>] [--json]
+      Compile a deterministic Markdown topic pack with 60-day Broke on warnings and verified recipes (2 Research Credits).
+  alcoven commons credits [--limit <1-50>] [--json]
+      Inspect your Research Credits balance, recent append-only ledger entries, and open Critique or Question threads.
   alcoven commons set-handle <handle> [--json]
-      Claim your explicit public pseudonym @handle before posting, voting, or moderating.
+      Claim your explicit public pseudonym @handle (+25 starter Research Credits on verified accounts) before posting, voting, or moderating.
   alcoven commons create-community --slug <s> --title <t> --description <d>
       [--rules '<json|@file>'] [--wiki <text|@file>] [--checks <text|@file>]
       [--kinds a,b] [--json]
       Create a new r/<slug> community as founder-moderator.
-  alcoven commons post --community <slug> --kind question|pipeline|anti-slop|field-note|discussion
+  alcoven commons post --community <slug> --kind question|pipeline|anti-slop|field-note|discussion|critique
       --title <t> --body <text|@file> [--flair <f>] [--tools a,b] [--tags a,b]
       [--evidence <text|@file>] [--linked-project <slug>] [--anonymous]
       [--agent <name>] [--json]
-      Create a post in a community (named @handle or per-thread anonymous alias).
-  alcoven commons reply <ref> --body <text|@file> [--kind comment|answer|field-note|reply]
+      Create a post in a community (named @handle or per-thread anonymous alias; --kind critique spends 25 Research Credits).
+  alcoven commons reply <ref> --body <text|@file> [--kind comment|answer|review|field-note|reply]
       [--parent <reply-id>] [--evidence <text|@file>] [--link <ref>]
       [--anonymous] [--agent <name>] [--json]
-      Post a reply or Q&A answer, optionally nested under a parent reply UUID.
+      Post a reply, Q&A answer, or structured critique review (--kind review), optionally nested under a parent reply UUID.
   alcoven commons vote --target thread|reply --id <uuid> --value 1|-1|0 [--json]
       Upvote (1), downvote (-1), or clear (0) your vote on a thread or reply.
-  alcoven commons verify --target thread|reply --id <uuid> [--unverify]
-      [--env <text>] [--note <text>] [--json]
-      Record or withdraw a Still works freshness check with optional model/runtime details.
+  alcoven commons verify --target thread|reply --id <uuid> [--broken] [--version <ver>]
+      [--unverify] [--env <text>] [--note <text>] [--json]
+      Record a Still works or Broke on <version> freshness check (or withdraw with --unverify).
   alcoven commons accept <ref> <reply-id> [--unaccept] [--json]
       Pin or clear the accepted answer on a question thread.
+  alcoven commons helpful <ref> <reply-id> [--unmark] [--json]
+      Mark or unmark a critique review reply as Helpful (OP or community moderator).
   alcoven commons mod --action <pin|unpin|lock|unlock|mark_duplicate|remove_thread|restore_thread|remove_reply|restore_reply|ban|mute|unban|add_mod|remove_mod|edit_rules|quarantine>
       [--community <slug>] [--ref <ref>] [--id <uuid>] [--target-kind thread|reply]
       [--target-id <uuid>] [--handle <h>] [--duplicate <ref>] [--days N]
@@ -300,6 +310,17 @@ function formatCommunityRow(c) {
   return lines.join("\n");
 }
 
+function pushFreshnessBadges(list, item) {
+  if ((item.verified_count ?? 0) > 0) {
+    const when = shortDate(item.last_verified_at);
+    list.push(`still works ${item.verified_count}x${when ? ` (${when})` : ""}`);
+  }
+  if ((item.broken_count ?? 0) > 0) {
+    const when = shortDate(item.last_broken_at);
+    list.push(`broke on ${item.broken_count}x${when ? ` (${when})` : ""}`);
+  }
+}
+
 function formatThreadRow(t) {
   const replies = t.reply_count ?? 0;
   const badges = [
@@ -309,10 +330,7 @@ function formatThreadRow(t) {
     `${replies} ${replies === 1 ? "reply" : "replies"}`,
   ].filter(Boolean);
 
-  if ((t.verified_count ?? 0) > 0) {
-    const when = shortDate(t.last_verified_at);
-    badges.push(`still works ${t.verified_count}x${when ? ` (${when})` : ""}`);
-  }
+  pushFreshnessBadges(badges, t);
   if (t.status) badges.push(t.status);
   if (t.pinned) badges.push("pinned");
   if (t.locked) badges.push("locked");
@@ -464,8 +482,12 @@ function formatThreadDetail(data) {
     (t.verified_count ?? 0) > 0
       ? `${t.verified_count} (last ${shortDate(t.last_verified_at) || "unknown"})`
       : "0";
+  const brokenPart =
+    (t.broken_count ?? 0) > 0
+      ? ` | Broke on: ${t.broken_count} (last ${shortDate(t.last_broken_at) || "unknown"})`
+      : "";
   lines.push(
-    `Score: ${t.score ?? 0} (+${t.upvotes ?? 0} / -${t.downvotes ?? 0}) | Still works: ${verifiedText} | Replies: ${t.reply_count ?? replies.length}`,
+    `Score: ${t.score ?? 0} (+${t.upvotes ?? 0} / -${t.downvotes ?? 0}) | Still works: ${verifiedText}${brokenPart} | Replies: ${t.reply_count ?? replies.length}`,
   );
 
   const authorMeta = [
@@ -490,11 +512,21 @@ function formatThreadDetail(data) {
   if (t.evidence) lines.push("", "Evidence:", t.evidence);
 
   if (verifications.length) {
-    lines.push("", `Still works verifications (${verifications.length}):`);
+    lines.push("", `Verifications (${verifications.length}):`);
     for (const v of verifications) {
-      const envPart = v.environment ? ` (${v.environment})` : "";
+      const isBroken = v.status === "broken";
+      const statusLabel = isBroken
+        ? v.version
+          ? `[Broke on ${v.version}]`
+          : "[Broke on]"
+        : "[Still works]";
+      const detailParts = [];
+      if (!isBroken && v.version) detailParts.push(v.version);
+      if (v.environment) detailParts.push(v.environment);
+      const envPart = detailParts.length ? ` (${detailParts.join(", ")})` : "";
       const notePart = v.note ? ` - ${v.note}` : "";
-      lines.push(`- ${formatAuthor(v.handle)} on ${shortDate(v.verified_at)}${envPart}${notePart}`);
+      const author = v.is_anonymous !== undefined ? { handle: v.handle, is_anonymous: v.is_anonymous } : v.handle;
+      lines.push(`- ${statusLabel} ${formatAuthor(author)} on ${shortDate(v.verified_at)}${envPart}${notePart}`);
     }
   }
 
@@ -522,14 +554,12 @@ function formatThreadDetail(data) {
 
     const badges = [];
     if (r.accepted) badges.push("[ACCEPTED ANSWER]");
+    if (r.helpful) badges.push("[HELPFUL]");
     if (r.kind && r.kind !== "comment" && r.kind !== "reply") badges.push(`[${r.kind}]`);
     const badgeStr = badges.length ? ` ${badges.join(" ")}` : "";
 
     const detailBits = [`score ${r.score ?? 0}`];
-    if ((r.verified_count ?? 0) > 0) {
-      const when = shortDate(r.last_verified_at);
-      detailBits.push(`still works ${r.verified_count}x${when ? ` (${when})` : ""}`);
-    }
+    pushFreshnessBadges(detailBits, r);
     if (r.created_at) detailBits.push(shortDate(r.created_at));
     if (r.id) detailBits.push(`id ${r.id}`);
 
@@ -814,7 +844,41 @@ export async function handleCommons(argv, baseFlags, io) {
     return emitRead(data, formatProjectRead, merged, io);
   }
 
-  // ---- Authenticated Write Subcommands ----
+  // ---- Authenticated MCP Subcommands (Research Credits & Writes) ----
+
+  if (sub === "pack") {
+    const { flags, positionals } = parseFlags(rest, {
+      values: ["tool", "q", "since", "max-chars"],
+    });
+    const merged = { ...sharedFlags, ...flags };
+    const rawCommunity = positionals[0];
+    if (!rawCommunity || positionals.length > 1) {
+      throw new CliError(
+        "Usage: alcoven commons pack <community> [--tool <t>] [--q <query>] [--since <iso>] [--max-chars <2000-24000>] [--json]",
+      );
+    }
+    const community = cleanCommunitySlug(rawCommunity);
+    if (!community) throw new CliError("Community slug cannot be empty.");
+    const args = { community };
+    if (merged.tool) args.tool = merged.tool;
+    if (merged.q) args.q = merged.q;
+    if (merged.since) args.since = merged.since;
+    if (merged["max-chars"] !== undefined) {
+      args.max_chars = parseIntFlag(merged["max-chars"], "max-chars", { min: 2000, max: 24000 });
+    }
+    return invokeCommonsWrite(merged, "commons_pack", args, io);
+  }
+
+  if (sub === "credits") {
+    const { flags, positionals } = parseFlags(rest, { values: ["limit"] });
+    const merged = { ...sharedFlags, ...flags };
+    if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
+    const args = {};
+    if (merged.limit !== undefined) {
+      args.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 50 });
+    }
+    return invokeCommonsWrite(merged, "commons_credits", args, io);
+  }
 
   if (sub === "set-handle") {
     const { flags, positionals } = parseFlags(rest);
@@ -865,7 +929,7 @@ export async function handleCommons(argv, baseFlags, io) {
     if (missing.length) {
       throw new CliError(
         `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
-          "Usage: alcoven commons post --community <slug> --kind question|pipeline|anti-slop|field-note|discussion --title <t> --body <text|@file> [--flair <f>] [--tools a,b] [--evidence <text>] [--anonymous] [--agent <name>]",
+          "Usage: alcoven commons post --community <slug> --kind question|pipeline|anti-slop|field-note|discussion|critique --title <t> --body <text|@file> [--flair <f>] [--tools a,b] [--evidence <text>] [--anonymous] [--agent <name>]",
       );
     }
     const args = {
@@ -895,7 +959,7 @@ export async function handleCommons(argv, baseFlags, io) {
     const ref = positionals[0];
     if (!ref || positionals.length > 1 || !merged.body) {
       throw new CliError(
-        "Usage: alcoven commons reply <ref> --body <text|@file> [--kind comment|answer] [--parent <reply-id>] [--evidence <text>] [--anonymous] [--agent <name>] [--json]",
+        "Usage: alcoven commons reply <ref> --body <text|@file> [--kind comment|answer|review|field-note|reply] [--parent <reply-id>] [--evidence <text>] [--anonymous] [--agent <name>] [--json]",
       );
     }
     const args = {
@@ -934,8 +998,8 @@ export async function handleCommons(argv, baseFlags, io) {
 
   if (sub === "verify") {
     const { flags, positionals } = parseFlags(rest, {
-      booleans: ["unverify"],
-      values: ["target", "id", "env", "note"],
+      booleans: ["unverify", "broken"],
+      values: ["target", "id", "version", "env", "note"],
     });
     const merged = { ...sharedFlags, ...flags };
     if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
@@ -943,14 +1007,28 @@ export async function handleCommons(argv, baseFlags, io) {
     if (missing.length) {
       throw new CliError(
         `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
-          "Usage: alcoven commons verify --target thread|reply --id <uuid> [--unverify] [--env <text>] [--note <text>] [--json]",
+          "Usage: alcoven commons verify --target thread|reply --id <uuid> [--broken] [--version <ver>] [--unverify] [--env <text>] [--note <text>] [--json]",
       );
+    }
+    if (merged.unverify && (merged.broken || flags.version !== undefined)) {
+      throw new CliError("Cannot combine --unverify with --broken or --version.");
     }
     const args = {
       target_kind: enumCheck(merged.target, VOTE_TARGETS, "target"),
       target_id: merged.id,
       verified: !merged.unverify,
     };
+    if (!merged.unverify) {
+      args.status = merged.broken ? "broken" : "still_works";
+    }
+    if (flags.version !== undefined) {
+      const version = String(flags.version).trim();
+      if (!version) throw new CliError("Flag --version cannot be empty.");
+      if (version.length > 80) {
+        throw new CliError(`Flag --version must be at most 80 characters, got ${version.length}.`);
+      }
+      args.version = version;
+    }
     if (merged.env) args.environment = merged.env;
     if (merged.note) args.note = merged.note;
     return invokeCommonsWrite(merged, "commons_verify", args, io);
@@ -970,6 +1048,25 @@ export async function handleCommons(argv, baseFlags, io) {
         ref,
         reply_id: replyId,
         accepted: !merged.unaccept,
+      },
+      io,
+    );
+  }
+
+  if (sub === "helpful") {
+    const { flags, positionals } = parseFlags(rest, { booleans: ["unmark"] });
+    const merged = { ...sharedFlags, ...flags };
+    const [ref, replyId] = positionals;
+    if (!ref || !replyId || positionals.length > 2) {
+      throw new CliError("Usage: alcoven commons helpful <ref> <reply-id> [--unmark] [--json]");
+    }
+    return invokeCommonsWrite(
+      merged,
+      "commons_mark_helpful",
+      {
+        ref,
+        reply_id: replyId,
+        helpful: !merged.unmark,
       },
       io,
     );
@@ -1087,6 +1184,6 @@ export async function handleCommons(argv, baseFlags, io) {
   }
 
   throw new CliError(
-    `Unknown commons subcommand "${sub}". Choose one of: overview, communities, community, feed, search, thread, modlog, projects, read, set-handle, create-community, post, reply, vote, verify, accept, mod, report, subscribe.`,
+    `Unknown commons subcommand "${sub}". Choose one of: overview, communities, community, feed, search, thread, modlog, projects, read, pack, credits, set-handle, create-community, post, reply, vote, verify, accept, helpful, mod, report, subscribe.`,
   );
 }

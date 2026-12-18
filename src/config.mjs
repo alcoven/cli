@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 export const DEFAULT_ORIGIN = "https://app.alcoven.co";
 export const DEFAULT_COMMONS_ORIGIN = "https://commons.alcoven.co";
 export const COMMONS_DEDICATED_HOST = "commons.alcoven.co";
