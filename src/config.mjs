@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export const VERSION = "0.2.0";
 export const DEFAULT_ORIGIN = "https://app.alcoven.co";
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
 
@@ -155,6 +156,20 @@ export function readGitCredential(origin, { cwd = process.cwd() } = {}) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolve server origin only (zero-auth path for public Commons reads).
+ * Precedence: --url -> ALCOVEN_URL -> git remote origin -> https://app.alcoven.co.
+ */
+export function resolveOrigin(flags = {}, options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
+  const detectRemote = options.detectRemote ?? detectGitRemote;
+
+  const rawUrl = flags.url ?? env.ALCOVEN_URL ?? null;
+  if (rawUrl) return parseServerUrl(rawUrl).origin;
+  return detectRemote(cwd)?.origin ?? DEFAULT_ORIGIN;
 }
 
 /**

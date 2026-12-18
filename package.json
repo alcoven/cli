@@ -1,7 +1,7 @@
 {
   "name": "@alcoven/cli",
-  "version": "0.1.0",
-  "description": "Zero-dependency local CLI for Alcoven projects over MCP, with instant offline pre-push rule checks.",
+  "version": "0.2.0",
+  "description": "Zero-dependency local CLI for Alcoven projects over MCP, Alcoven Commons, and instant offline pre-push rule checks.",
   "type": "module",
   "license": "MIT",
   "author": "Deep Node Studios Yazılım ve Teknoloji Limited Şirketi <info@alcoven.co>",
@@ -34,6 +34,7 @@
     "codex",
     "cursor",
     "agents-md",
-    "project-memory"
+    "project-memory",
+    "commons"
   ]
 }

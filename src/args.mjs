@@ -2,6 +2,9 @@
 // Keeps boolean vs value flags explicit so a boolean flag never swallows a positional argument,
 // and unknown options fail fast with a clear message.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 export class CliError extends Error {
   constructor(message, exitCode = 1) {
     super(message);
@@ -130,4 +133,26 @@ export function splitCsv(value) {
   if (!value) return undefined;
   const items = value.split(",").map((s) => s.trim()).filter(Boolean);
   return items.length ? items : undefined;
+}
+
+export function readValueOrFile(raw, cwd) {
+  if (!raw.startsWith("@")) return raw;
+  const target = raw.slice(1);
+  if (!target) throw new CliError('Expected a file path after "@".');
+  if (target === "-") return readFileSync(0, "utf8");
+  const fullPath = resolve(cwd, target);
+  try {
+    return readFileSync(fullPath, "utf8");
+  } catch (err) {
+    throw new CliError(`Could not read file "${target}": ${err.message}`);
+  }
+}
+
+export function parseIntFlag(raw, flagName, { min = 1, max = Infinity } = {}) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    const bounds = Number.isFinite(max) ? `between ${min} and ${max}` : `>= ${min}`;
+    throw new CliError(`Flag --${flagName} must be an integer ${bounds}, got "${raw}".`);
+  }
+  return n;
 }

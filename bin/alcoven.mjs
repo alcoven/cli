@@ -2,19 +2,19 @@
 // Zero-dependency local CLI for Alcoven projects over Streamable HTTP MCP,
 // plus instant offline pre-push rule checks (`alcoven check`).
 
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CliError, extractCommand, parseFlags, splitCsv } from "../src/args.mjs";
+import { CliError, extractCommand, parseFlags, parseIntFlag, readValueOrFile, splitCsv } from "../src/args.mjs";
 import { formatCheckReport, runChecks } from "../src/check.mjs";
-import { resolveConfig } from "../src/config.mjs";
+import { handleCommons } from "../src/commons.mjs";
+import { resolveConfig, VERSION } from "../src/config.mjs";
 import { callMcpTool, formatToolResult, McpError } from "../src/mcp-client.mjs";
 
-const VERSION = "0.1.0";
 const OUTBOX_KINDS = new Set(["email", "pr", "post", "command", "webhook"]);
 const OUTBOX_STATUSES = new Set(["pending", "approved", "rejected", "executed"]);
 
-const HELP = `alcoven ${VERSION} - local CLI for Alcoven projects over MCP and offline rule checks
+const HELP = `alcoven ${VERSION} - local CLI for Alcoven projects over MCP, Alcoven Commons, and offline rule checks
 
 Usage:
   alcoven <command> [options]
@@ -56,6 +56,9 @@ Commands:
       Record the execution reference after human approval.
   rows <path> '<json-object-or-array>' [--again]
       Append one or more rows to a CSV/TSV table or linked Google Sheet.
+  commons <overview|needs|discussions|thread|projects|read|services|post|pledge|reply|subscribe|publish-service>
+      Browse Alcoven Commons with zero auth, or post needs, pledges, replies, services, and subscriptions.
+      Run "alcoven commons help" for full subcommand options.
   check [files...] [--all] [--staged]
       Run offline local validation (.checks.md, tasks, schedules, builds, skills,
       instruction budgets, and staged linked-folder pointers) with zero network.
@@ -73,19 +76,6 @@ Global options:
   -v, --version        Print CLI version
   -h, --help           Show usage help`;
 
-function readValueOrFile(raw, cwd) {
-  if (!raw.startsWith("@")) return raw;
-  const target = raw.slice(1);
-  if (!target) throw new CliError('Expected a file path after "@".');
-  if (target === "-") return readFileSync(0, "utf8");
-  const fullPath = resolve(cwd, target);
-  try {
-    return readFileSync(fullPath, "utf8");
-  } catch (err) {
-    throw new CliError(`Could not read file "${target}": ${err.message}`);
-  }
-}
-
 function parseJsonArg(raw, label, cwd) {
   const source = readValueOrFile(raw, cwd);
   try {
@@ -93,15 +83,6 @@ function parseJsonArg(raw, label, cwd) {
   } catch (err) {
     throw new CliError(`Invalid JSON for ${label}: ${err.message}`);
   }
-}
-
-function parsePositiveInt(raw, flagName, { min = 1, max = Infinity } = {}) {
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < min || n > max) {
-    const bounds = Number.isFinite(max) ? `between ${min} and ${max}` : `>= ${min}`;
-    throw new CliError(`Flag --${flagName} must be an integer ${bounds}, got "${raw}".`);
-  }
-  return n;
 }
 
 function buildSearchTerms(queryText) {
@@ -175,7 +156,7 @@ async function handleSearch(argv, baseFlags, io) {
   if (kinds) args.kinds = kinds;
   const folders = splitCsv(merged.folders);
   if (folders) args.folders = folders;
-  if (merged.limit !== undefined) args.limit = parsePositiveInt(merged.limit, "limit", { min: 1, max: 50 });
+  if (merged.limit !== undefined) args.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 50 });
   if (merged.since) args.since = merged.since;
   if (merged.until) args.until = merged.until;
   if (merged.short) args.detail = "short";
@@ -364,7 +345,7 @@ async function handleClaim(argv, baseFlags, io) {
   }
   const args = { action: "set", scope };
   if (merged.note) args.note = merged.note;
-  if (merged.ttl !== undefined) args.ttl_minutes = parsePositiveInt(merged.ttl, "ttl", { min: 5, max: 480 });
+  if (merged.ttl !== undefined) args.ttl_minutes = parseIntFlag(merged.ttl, "ttl", { min: 5, max: 480 });
   if (merged.force) args.force = true;
   return invokeTool(merged, "claim", args, io);
 }
@@ -508,6 +489,9 @@ export async function runCli(argv, options = {}) {
     if (globalFlags.help || !command || command === "help") {
       io.stdout(HELP);
       return 0;
+    }
+    if (command === "commons") {
+      return await handleCommons(rest, globalFlags, io);
     }
     if (rest.includes("--help") || rest.includes("-h")) {
       io.stdout(HELP);

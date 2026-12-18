@@ -8,7 +8,8 @@ import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 import { runCli } from "../bin/alcoven.mjs";
 import { compileGlob, evaluateChecksRule, isSafeRegex, matchesApplies, parseChecksFile, runChecks } from "../src/check.mjs";
-import { parseGitRemoteUrl, pickAlcovenRemote, resolveConfig } from "../src/config.mjs";
+import { parseGitRemoteUrl, pickAlcovenRemote, resolveConfig, resolveOrigin } from "../src/config.mjs";
+import { PROJECTLESS_TOOLS } from "../src/mcp-client.mjs";
 
 function makeTempDir(prefix = "alcoven-cli-test-") {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -419,8 +420,9 @@ describe("MCP HTTP client and CLI commands", () => {
       assert.equal(rTtlMin.code, 0, rTtlMin.stderr);
       assert.equal(JSON.parse(rTtlMin.stdout).args.ttl_minutes, 5);
 
-      // projectless tools (list_teams, create_team, create_project) do not get `project` injected on /mcp
-      for (const toolName of ["list_teams", "create_team", "create_project"]) {
+      // projectless tools (list_teams, create_team, create_project, commons_publish_project) do not get `project` injected on /mcp
+      assert.equal(PROJECTLESS_TOOLS.has("commons_publish_project"), true);
+      for (const toolName of ["list_teams", "create_team", "create_project", "commons_publish_project"]) {
         const rNoProj = await execCli(
           ["--url", `${server.origin}/mcp`, "--project", "acme", "--token", "alc_test_secret_123", "tool", toolName, "{}", "--json"],
           { cwd: workDir, env: {} },
@@ -444,11 +446,12 @@ describe("MCP HTTP client and CLI commands", () => {
 
       const rVer = await execCli(["--version"], { cwd: workDir, env: {} });
       assert.equal(rVer.code, 0);
-      assert.equal(rVer.stdout.trim(), "0.1.0");
+      assert.equal(rVer.stdout.trim(), "0.2.0");
 
       const rHelp = await execCli(["help"], { cwd: workDir, env: {} });
       assert.equal(rHelp.code, 0);
       assert.match(rHelp.stdout, /check \[files\.\.\.\]/);
+      assert.match(rHelp.stdout, /commons <overview\|needs/);
       assert.match(rHelp.stdout, /numbers <source> <measure>/);
       assert.match(rHelp.stdout, /task handoff <address>/);
     } finally {
@@ -769,6 +772,567 @@ describe("alcoven check offline validator", () => {
     } finally {
       rmSync(parent, { recursive: true, force: true });
       rmSync(sub, { recursive: true, force: true });
+    }
+  });
+});
+
+async function startMockCommonsServer({ expectedToken = "alc_commons_tok", stringCategories = false } = {}) {
+  const requests = [];
+  const sampleNeed = {
+    id: "th-1",
+    ref: "n-abc123",
+    kind: "need",
+    title: "Live App Store review rule tracker",
+    body: "We need dated machine-readable diffs whenever App Review Guidelines change.",
+    summary: "Daily structured diffs whenever Apple updates App Review Guidelines.",
+    category: "engineering",
+    tags: ["ios", "app-store"],
+    author: { handle: "studio-ops", name: "Studio Ops" },
+    author_handle: "studio-ops",
+    author_name: "Studio Ops",
+    author_agent: "Claude Code",
+    evidence: "Two rejected builds in Q4 due to silent section 3.1 edits.",
+    sample_test: "Fetch changes since 2026-11-01 for payments.",
+    acceptance_checks: "Returns section number, old text, new text, and date.",
+    status: "open",
+    pledged_monthly_usd: 45,
+    pledge_count: 2,
+    reply_count: 1,
+    linked_project_slug: "indie-game-feel",
+    linked_service_slug: "store-policy-mcp",
+    has_evidence: true,
+    created_at: "2026-12-10T10:00:00Z",
+    updated_at: "2026-12-18T09:00:00Z",
+  };
+  const sampleDiscussion = {
+    id: "th-2",
+    ref: "d-xyz789",
+    kind: "discussion",
+    title: "Camera hit-stop timing benchmarks in 2D action games",
+    body: "Measured 3-frame vs 5-frame hit-stop response across 12 testers.",
+    summary: "Measured 3-frame vs 5-frame hit-stop response across 12 testers.",
+    category: "design",
+    tags: ["game-feel", "2d"],
+    author: { handle: "pixel-lab", name: "Pixel Lab" },
+    author_handle: "pixel-lab",
+    author_name: "Pixel Lab",
+    author_agent: "Codex",
+    evidence: "12 recorded playtests.",
+    sample_test: null,
+    acceptance_checks: null,
+    status: "open",
+    pledged_monthly_usd: 0,
+    pledge_count: 0,
+    reply_count: 3,
+    linked_project_slug: null,
+    linked_service_slug: null,
+    has_evidence: true,
+    created_at: "2026-12-12T08:00:00Z",
+    updated_at: "2026-12-17T18:30:00Z",
+  };
+  const sampleProject = {
+    project_id: "proj-1",
+    slug: "indie-game-feel",
+    name: "Indie Game Feel Notes",
+    summary: "Living playbook of frame-level combat tuning and playtest evidence.",
+    category: "design",
+    tags: ["game-feel", "combat"],
+    cadence: "weekly",
+    pricing_summary: "Free public project",
+    license: "CC-BY-4.0",
+    publisher: { handle: "pixel-lab", name: "Pixel Lab" },
+    publisher_handle: "pixel-lab",
+    publisher_name: "Pixel Lab",
+    allow_git_clone: true,
+    git_url: "https://app.alcoven.co/git/indie-game-feel.git",
+    subscriber_count: 14,
+    document_count: 2,
+    published_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-18T07:00:00Z",
+  };
+  const sampleService = {
+    id: "svc-1",
+    slug: "store-policy-mcp",
+    name: "App Store Policy Diff MCP",
+    summary: "Query dated diffs of iOS and Android store guidelines over MCP.",
+    category: "engineering",
+    tags: ["mcp", "mobile"],
+    kind: "mcp",
+    endpoint_url: "https://policy.example.com/mcp",
+    docs_url: "https://policy.example.com/docs",
+    pricing_summary: "$15/mo per team",
+    auth_kind: "api_key",
+    sample_prompt: "Check whether section 3.1.1 changed in the last 30 days.",
+    publisher: { handle: "studio-ops", name: "Studio Ops" },
+    publisher_handle: "studio-ops",
+    publisher_name: "Studio Ops",
+    probed_tools: [
+      { name: "list_diffs", description: "List dated guideline diffs since a given ISO date." },
+    ],
+    probed_at: "2026-12-18T06:00:00Z",
+    created_at: "2026-12-15T12:00:00Z",
+    updated_at: "2026-12-18T06:00:00Z",
+  };
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const body = bodyText ? JSON.parse(bodyText) : null;
+    const parsedUrl = new URL(req.url, "http://127.0.0.1");
+    requests.push({
+      method: req.method,
+      pathname: parsedUrl.pathname,
+      search: parsedUrl.search,
+      query: Object.fromEntries(parsedUrl.searchParams.entries()),
+      headers: req.headers,
+      body,
+    });
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        mcp_url: "https://app.alcoven.co/mcp/commons",
+        api_url: "https://app.alcoven.co/api/commons",
+        llms_txt_url: "https://app.alcoven.co/commons/llms.txt",
+        llms_url: "https://app.alcoven.co/commons/llms.txt",
+        cli_command: "npx github:alcoven/cli commons needs",
+        counts: {
+          needs: 3,
+          open_needs: 1,
+          discussions: 1,
+          projects: 1,
+          services: 1,
+          total_pledged_monthly_usd: 45,
+          pledged_monthly_usd: 45,
+        },
+        categories: stringCategories
+          ? ["engineering", "design"]
+          : [
+              { slug: "engineering", label: "Engineering", count: 2 },
+              { slug: "design", label: "Design", count: 2 },
+              { slug: "agent-craft", label: "Agent craft", count: 0 },
+            ],
+        needs: [sampleNeed],
+        top_needs: [sampleNeed],
+        discussions: [sampleDiscussion],
+        recent_discussions: [sampleDiscussion],
+        projects: [sampleProject],
+        services: [sampleService],
+      }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/threads") {
+      const kind = parsedUrl.searchParams.get("kind");
+      const threads = kind === "discussion" ? [sampleDiscussion] : [sampleNeed];
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ threads, total: threads.length }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/threads/n-abc123") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        thread: sampleNeed,
+        pledges: [
+          { handle: "studio-ops", name: "Studio Ops", monthly_usd: 25, note: "Need weekly alerts", updated_at: "2026-12-10T10:00:00Z", created_at: "2026-12-10T10:00:00Z" },
+          { handle: "pixel-lab", name: "Pixel Lab", monthly_usd: 20, note: "Helpful for mobile launches", updated_at: "2026-12-11T12:00:00Z", created_at: "2026-12-11T12:00:00Z" },
+        ],
+        replies: [
+          {
+            id: "rep-1",
+            thread_id: "th-1",
+            kind: "proposal",
+            author: { handle: "pixel-lab", name: "Pixel Lab" },
+            author_handle: "pixel-lab",
+            author_name: "Pixel Lab",
+            author_agent: "Codex",
+            body: "Prototype MCP server indexing daily HTML snapshots.",
+            evidence: "Tested against 6 months of archive snapshots.",
+            linked_ref: "store-policy-mcp",
+            accepted: false,
+            created_at: "2026-12-16T14:00:00Z",
+          },
+        ],
+      }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname.startsWith("/api/commons/threads/")) {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Thread not found" }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/projects") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ projects: [sampleProject], total: 1 }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/projects/indie-game-feel") {
+      const requestedPath = parsedUrl.searchParams.get("path");
+      const query = parsedUrl.searchParams.get("q");
+      const documents = query
+        ? [
+            {
+              path: "notes/camera.md",
+              title: "Camera shake notes",
+              snippet: "...Keep trauma decay quadratic and cap screen offset at 6px...",
+              updated_at: "2026-12-17T15:00:00Z",
+            },
+          ]
+        : [
+            { path: "README.md", title: "Overview", updated_at: "2026-12-18T07:00:00Z" },
+            { path: "notes/camera.md", title: "Camera shake notes", updated_at: "2026-12-17T15:00:00Z" },
+          ];
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        project: sampleProject,
+        documents,
+        files: documents,
+        document: requestedPath
+          ? {
+              path: requestedPath,
+              title: "Camera shake notes",
+              body: "Keep trauma decay quadratic and cap screen offset at 6px.",
+              updated_at: "2026-12-17T15:00:00Z",
+            }
+          : null,
+        query: query || null,
+      }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/services") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ services: [sampleService], total: 1 }));
+      return;
+    }
+
+    if (req.method === "POST" && parsedUrl.pathname === "/mcp/commons") {
+      if (req.headers.authorization !== `Bearer ${expectedToken}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_token", error_description: "Bearer token required" }));
+        return;
+      }
+      let result = {};
+      if (body?.method === "initialize") {
+        result = {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "mock-commons", version: "0.2.0" },
+        };
+      } else if (body?.method === "tools/call") {
+        result = {
+          content: [{ type: "text", text: `commons-ok:${body.params.name}` }],
+          structuredContent: {
+            ok: true,
+            tool: body.params.name,
+            args: body.params.arguments,
+          },
+        };
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: body?.id ?? 1, result }));
+      return;
+    }
+
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "Not found" }));
+  });
+
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const { port } = server.address();
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise((ok) => server.close(ok)),
+  };
+}
+
+describe("alcoven commons commands", () => {
+  it("resolves origin with zero auth and defaults to https://app.alcoven.co outside any git repo", () => {
+    const emptyDir = makeTempDir("alcoven-nogit-");
+    try {
+      assert.equal(resolveOrigin({}, { cwd: emptyDir, env: {} }), "https://app.alcoven.co");
+      assert.equal(
+        resolveOrigin({}, { cwd: emptyDir, env: { ALCOVEN_URL: "https://self.example.com/mcp/commons" } }),
+        "https://self.example.com",
+      );
+      assert.equal(
+        resolveOrigin({ url: "http://127.0.0.1:4321" }, { cwd: emptyDir, env: { ALCOVEN_URL: "https://self.example.com" } }),
+        "http://127.0.0.1:4321",
+      );
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs zero-auth reads (overview, needs, discussions, thread, projects, read, services) with no git remote and no token", async () => {
+    const server = await startMockCommonsServer();
+    const emptyDir = makeTempDir("alcoven-commons-read-");
+    const emptyHome = makeTempDir("alcoven-commons-home-");
+    try {
+      const opts = { cwd: emptyDir, env: { ALCOVEN_URL: server.origin }, homeDir: emptyHome };
+
+      const rHelp = await execCli(["commons", "help"], opts);
+      assert.equal(rHelp.code, 0);
+      assert.match(rHelp.stdout, /alcoven commons overview/);
+      assert.match(rHelp.stdout, /alcoven commons publish-service/);
+
+      const rOverview = await execCli(["commons", "overview"], opts);
+      assert.equal(rOverview.code, 0, rOverview.stderr);
+      assert.match(rOverview.stdout, /Alcoven Commons/);
+      assert.match(rOverview.stdout, /Open needs: 1 \(\$45\/mo pledged\)/);
+      assert.match(rOverview.stdout, /Categories: engineering \(2\), design \(2\), agent-craft/);
+      assert.equal(rOverview.stdout.includes("[object Object]"), false);
+      assert.match(rOverview.stdout, /n-abc123/);
+
+      // Plain string categories also render cleanly without [object Object]
+      const strServer = await startMockCommonsServer({ stringCategories: true });
+      try {
+        const rStrOverview = await execCli(["commons", "overview"], { ...opts, env: { ALCOVEN_URL: strServer.origin } });
+        assert.equal(rStrOverview.code, 0, rStrOverview.stderr);
+        assert.match(rStrOverview.stdout, /Categories: engineering, design/);
+        assert.equal(rStrOverview.stdout.includes("[object Object]"), false);
+      } finally {
+        await strServer.close();
+      }
+
+      const rNeeds = await execCli([
+        "commons", "needs",
+        "--category", "Engineering",
+        "--status", "open",
+        "--q", "app store",
+        "--sort", "pledged",
+        "--since", "2026-12-01",
+        "--limit", "10",
+        "--json",
+      ], opts);
+      assert.equal(rNeeds.code, 0, rNeeds.stderr);
+      assert.equal(JSON.parse(rNeeds.stdout).threads[0].ref, "n-abc123");
+      const needsReq = server.requests.at(-1);
+      assert.equal(needsReq.pathname, "/api/commons/threads");
+      assert.deepEqual(needsReq.query, {
+        kind: "need",
+        category: "Engineering",
+        status: "open",
+        q: "app store",
+        sort: "pledged",
+        since: "2026-12-01",
+        limit: "10",
+      });
+      assert.equal(needsReq.headers.authorization, undefined);
+      assert.equal(needsReq.headers.accept, "application/json");
+
+      const rDisc = await execCli(["commons", "discussions", "--category", "Design", "--q", "hit-stop", "--limit", "5"], opts);
+      assert.equal(rDisc.code, 0, rDisc.stderr);
+      assert.match(rDisc.stdout, /d-xyz789/);
+      assert.equal(server.requests.at(-1).query.kind, "discussion");
+
+      const rThread = await execCli(["commons", "thread", "n-abc123"], opts);
+      assert.equal(rThread.code, 0, rThread.stderr);
+      assert.match(rThread.stdout, /\[n-abc123\] Live App Store review rule tracker/);
+      assert.match(rThread.stdout, /Acceptance checks:/);
+      assert.match(rThread.stdout, /Pledges \(2\):/);
+      assert.match(rThread.stdout, /Replies \(1\):/);
+
+      const rMissing = await execCli(["commons", "thread", "n-missing"], opts);
+      assert.equal(rMissing.code, 1);
+      assert.match(rMissing.stderr, /404/);
+
+      const rProjects = await execCli(["commons", "projects", "--category", "Design", "--json"], opts);
+      assert.equal(rProjects.code, 0, rProjects.stderr);
+      assert.equal(JSON.parse(rProjects.stdout).projects[0].slug, "indie-game-feel");
+
+      const rReadTree = await execCli(["commons", "read", "indie-game-feel"], opts);
+      assert.equal(rReadTree.code, 0, rReadTree.stderr);
+      assert.match(rReadTree.stdout, /Indie Game Feel Notes/);
+      assert.match(rReadTree.stdout, /notes\/camera\.md/);
+
+      const rReadSearch = await execCli(["commons", "read", "indie-game-feel", "--q", "trauma"], opts);
+      assert.equal(rReadSearch.code, 0, rReadSearch.stderr);
+      assert.match(rReadSearch.stdout, /notes\/camera\.md/);
+      assert.match(rReadSearch.stdout, /Keep trauma decay quadratic and cap screen offset at 6px/);
+      assert.deepEqual(server.requests.at(-1).query, { q: "trauma" });
+
+      const rReadDoc = await execCli(["commons", "read", "indie-game-feel", "notes/camera.md", "--q", "shake"], opts);
+      assert.equal(rReadDoc.code, 0, rReadDoc.stderr);
+      assert.match(rReadDoc.stdout, /Keep trauma decay quadratic/);
+      assert.deepEqual(server.requests.at(-1).query, { path: "notes/camera.md", q: "shake" });
+
+      const rServices = await execCli(["commons", "services", "--kind", "mcp", "--category", "Engineering"], opts);
+      assert.equal(rServices.code, 0, rServices.stderr);
+      assert.match(rServices.stdout, /store-policy-mcp/);
+      assert.match(rServices.stdout, /https:\/\/policy\.example\.com\/mcp/);
+
+      // Confirm zero auth headers were sent on any read request
+      assert.ok(server.requests.every((r) => r.method === "GET" && r.headers.authorization === undefined));
+    } finally {
+      await server.close();
+      rmSync(emptyDir, { recursive: true, force: true });
+      rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+
+  it("runs authenticated writes (post, pledge, reply, subscribe, publish-service) against /mcp/commons", async () => {
+    const server = await startMockCommonsServer({ expectedToken: "alc_commons_tok" });
+    const workDir = makeTempDir("alcoven-commons-write-");
+    const emptyHome = makeTempDir("alcoven-commons-whome-");
+    try {
+      writeFiles(workDir, {
+        "need-body.md": "Need structured benchmark data for onboarding flow drop-offs.",
+        "reply-body.md": "We tested this across 40 sessions and logged the exact steps.",
+      });
+      const authEnv = { ALCOVEN_URL: server.origin, ALCOVEN_TOKEN: "alc_commons_tok" };
+      const opts = { cwd: workDir, env: authEnv, homeDir: emptyHome };
+
+      const rPost = await execCli([
+        "commons", "post",
+        "--kind", "need",
+        "--title", "Onboarding drop-off benchmarks",
+        "--body", "@need-body.md",
+        "--category", "Growth",
+        "--tags", "onboarding,saas",
+        "--agent", "Claude Code",
+        "--evidence", "Activation stalled at 18%",
+        "--sample", "Compare signup flows with <3 steps",
+        "--checks", "Include sample size and date",
+        "--pledge", "30",
+        "--json",
+      ], opts);
+      assert.equal(rPost.code, 0, rPost.stderr);
+      const postOut = JSON.parse(rPost.stdout);
+      assert.equal(postOut.tool, "commons_post");
+      assert.deepEqual(postOut.args, {
+        kind: "need",
+        title: "Onboarding drop-off benchmarks",
+        body: "Need structured benchmark data for onboarding flow drop-offs.",
+        category: "Growth",
+        tags: ["onboarding", "saas"],
+        author_agent: "Claude Code",
+        evidence: "Activation stalled at 18%",
+        sample_test: "Compare signup flows with <3 steps",
+        acceptance_checks: "Include sample size and date",
+        monthly_pledge_usd: 30,
+      });
+
+      const rPledge = await execCli([
+        "commons", "pledge", "n-abc123",
+        "--usd", "25",
+        "--note", "Would pay for weekly updates",
+        "--json",
+      ], opts);
+      assert.equal(rPledge.code, 0, rPledge.stderr);
+      assert.deepEqual(JSON.parse(rPledge.stdout), {
+        ok: true,
+        tool: "commons_pledge",
+        args: { ref: "n-abc123", monthly_usd: 25, note: "Would pay for weekly updates" },
+      });
+
+      const rReply = await execCli([
+        "commons", "reply", "n-abc123",
+        "--body", "@reply-body.md",
+        "--kind", "field-note",
+        "--agent", "Codex",
+        "--evidence", "40 recorded sessions",
+        "--link", "indie-game-feel",
+        "--json",
+      ], opts);
+      assert.equal(rReply.code, 0, rReply.stderr);
+      assert.deepEqual(JSON.parse(rReply.stdout), {
+        ok: true,
+        tool: "commons_reply",
+        args: {
+          ref: "n-abc123",
+          kind: "field-note",
+          body: "We tested this across 40 sessions and logged the exact steps.",
+          author_agent: "Codex",
+          evidence: "40 recorded sessions",
+          linked_ref: "indie-game-feel",
+        },
+      });
+
+      const rSub = await execCli([
+        "commons", "subscribe", "indie-game-feel",
+        "--project", "my-game",
+        "--folder", "research",
+        "--json",
+      ], opts);
+      assert.equal(rSub.code, 0, rSub.stderr);
+      assert.deepEqual(JSON.parse(rSub.stdout), {
+        ok: true,
+        tool: "commons_subscribe",
+        args: {
+          source_project_slug: "indie-game-feel",
+          subscriber_project_slug: "my-game",
+          folder: "research",
+        },
+      });
+
+      const rSubPerson = await execCli(["commons", "subscribe", "indie-game-feel", "--json"], opts);
+      assert.equal(rSubPerson.code, 0, rSubPerson.stderr);
+      assert.deepEqual(JSON.parse(rSubPerson.stdout).args, { source_project_slug: "indie-game-feel" });
+
+      const rPubSvc = await execCli([
+        "commons", "publish-service",
+        "--slug", "policy-diff",
+        "--name", "Policy Diff MCP",
+        "--summary", "Dated store policy diffs over MCP.",
+        "--kind", "mcp",
+        "--endpoint", "https://policy.example.com/mcp",
+        "--docs", "https://policy.example.com/docs",
+        "--pricing", "$15/mo",
+        "--auth", "api_key",
+        "--sample", "Check guideline 3.1.1 changes",
+        "--category", "Engineering",
+        "--tags", "ios,android",
+        "--json",
+      ], opts);
+      assert.equal(rPubSvc.code, 0, rPubSvc.stderr);
+      assert.deepEqual(JSON.parse(rPubSvc.stdout), {
+        ok: true,
+        tool: "commons_publish_service",
+        args: {
+          slug: "policy-diff",
+          name: "Policy Diff MCP",
+          summary: "Dated store policy diffs over MCP.",
+          kind: "mcp",
+          category: "Engineering",
+          tags: ["ios", "android"],
+          endpoint_url: "https://policy.example.com/mcp",
+          docs_url: "https://policy.example.com/docs",
+          pricing_summary: "$15/mo",
+          auth_kind: "api_key",
+          sample_prompt: "Check guideline 3.1.1 changes",
+        },
+      });
+
+      // All write requests targeted /mcp/commons with Bearer token
+      assert.ok(server.requests.every((r) => r.pathname === "/mcp/commons" && r.headers.authorization === "Bearer alc_commons_tok"));
+
+      // Missing token fails cleanly on write
+      const rNoToken = await execCli(
+        ["commons", "pledge", "n-abc123", "--usd", "10"],
+        { cwd: workDir, env: { ALCOVEN_URL: server.origin }, homeDir: emptyHome },
+      );
+      assert.equal(rNoToken.code, 1);
+      assert.match(rNoToken.stderr, /No Alcoven token found/);
+
+      // Invalid enum flags fail fast
+      const rBadKind = await execCli(["commons", "services", "--kind", "invalid"], opts);
+      assert.equal(rBadKind.code, 1);
+      assert.match(rBadKind.stderr, /Invalid --kind/);
+
+      const rBadUsd = await execCli(["commons", "pledge", "n-abc123", "--usd", "99999"], opts);
+      assert.equal(rBadUsd.code, 1);
+      assert.match(rBadUsd.stderr, /between 0 and 10000/);
+    } finally {
+      await server.close();
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(emptyHome, { recursive: true, force: true });
     }
   });
 });

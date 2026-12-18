@@ -2,9 +2,28 @@
 // Zero dependencies: uses built-in Node 20+ fetch, handles both stateless JSON and SSE responses,
 // carries Mcp-Session-Id when returned, and never prints or leaks bearer tokens.
 
+import { VERSION } from "./config.mjs";
+
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
-// Tools with `project: false` in alcoven-core that reject or do not accept a `project` argument.
-const PROJECTLESS_TOOLS = new Set(["create_project", "list_teams", "create_team"]);
+// Tools with `project: false` in alcoven-core (and public Commons MCP tools) that do not accept a `project` argument.
+export const PROJECTLESS_TOOLS = new Set([
+  "create_project",
+  "list_teams",
+  "create_team",
+  "commons",
+  "commons_overview",
+  "commons_needs",
+  "commons_read_thread",
+  "commons_projects",
+  "commons_read_project",
+  "commons_services",
+  "commons_post",
+  "commons_pledge",
+  "commons_reply",
+  "commons_publish_project",
+  "commons_publish_service",
+  "commons_subscribe",
+]);
 
 export class McpError extends Error {
   constructor(message, { status = null, code = null } = {}) {
@@ -132,7 +151,7 @@ export async function callMcpTool({
   args = {},
   project = null,
   passProjectArg = false,
-  clientVersion = "0.1.0",
+  clientVersion = VERSION,
   fetchImpl = globalThis.fetch,
 }) {
   if (!token) {
