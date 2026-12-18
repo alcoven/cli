@@ -1,0 +1,39 @@
+{
+  "name": "@alcoven/cli",
+  "version": "0.1.0",
+  "description": "Zero-dependency local CLI for Alcoven projects over MCP, with instant offline pre-push rule checks.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Deep Node Studios Yazılım ve Teknoloji Limited Şirketi <info@alcoven.co>",
+  "homepage": "https://alcoven.co/connect",
+  "bin": {
+    "alcoven": "./bin/alcoven.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test test/cli.test.mjs"
+  },
+  "keywords": [
+    "alcoven",
+    "mcp",
+    "cli",
+    "git",
+    "claude-code",
+    "codex",
+    "cursor",
+    "agents-md",
+    "project-memory"
+  ]
+}
