@@ -66,11 +66,9 @@ function shortDate(iso) {
   return iso.length >= 10 ? iso.slice(0, 10) : iso;
 }
 
-function formatAuthor(handle, name, agent) {
+function formatAuthor(handle, _name, agent) {
   const h = handle ? (handle.startsWith("@") ? handle : `@${handle}`) : "unknown";
-  const parts = [name ? `${h} (${name})` : h];
-  if (agent) parts.push(`via ${agent}`);
-  return parts.join(" ");
+  return agent ? `${h} via ${agent}` : h;
 }
 
 function formatUsd(n) {

@@ -244,7 +244,7 @@ describe("MCP HTTP client and CLI commands", () => {
       const rTask = await execCli([
         "--url", server.origin,
         "task", "add", "Sign E2B CLA",
-        "--for", "Alperen",
+        "--for", "m-1234",
         "--due", "2026-12-20",
         "--folder", "growth",
         "--url", "https://e2b.dev/docs/cla",
@@ -261,7 +261,7 @@ describe("MCP HTTP client and CLI commands", () => {
       assert.deepEqual(taskData.args, {
         action: "add",
         title: "Sign E2B CLA",
-        for: "Alperen",
+        for: "m-1234",
         due: "2026-12-20",
         folder: "growth",
         handoff: {
