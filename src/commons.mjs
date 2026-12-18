@@ -1,57 +1,122 @@
 // Alcoven Commons CLI commands:
-//   - Zero-auth public reads against /api/commons/... (works in any folder with no git remote or token)
-//   - Authenticated writes against /mcp/commons using the same token discovery as workspace MCP
+//   - Zero-auth public reads against /api/commons/... (defaults to https://commons.alcoven.co)
+//   - Authenticated writes against /mcp on commons.alcoven.co (or /mcp/commons on app/custom origins)
+// Privacy invariant: never render personal account names; show only @handle or anon-xxxx [OP] + optional via <agent>.
 
-import { CliError, parseFlags, parseIntFlag, readValueOrFile, splitCsv } from "./args.mjs";
-import { resolveConfig, resolveOrigin, VERSION } from "./config.mjs";
+import {
+  CliError,
+  extractCommand,
+  parseFlags,
+  parseIntFlag,
+  parseJsonArg,
+  readValueOrFile,
+  splitCsv,
+} from "./args.mjs";
+import { resolveCommonsConfig, resolveCommonsOrigin, VERSION } from "./config.mjs";
 import { callMcpTool, formatToolResult } from "./mcp-client.mjs";
 
-const THREAD_KINDS = new Set(["need", "discussion"]);
-const THREAD_SORTS = new Set(["pledged", "recent", "replies"]);
-const THREAD_STATUSES = new Set(["open", "answered", "fulfilled", "closed"]);
-const REPLY_KINDS = new Set(["reply", "field-note", "proposal", "solution"]);
-const SERVICE_KINDS = new Set(["mcp", "api", "living-project", "skill-pack"]);
-const AUTH_KINDS = new Set(["none", "oauth", "api_key", "contact"]);
+const POST_KINDS = new Set(["question", "pipeline", "anti-slop", "field-note", "discussion"]);
+const SORT_MODES = new Set(["hot", "new", "top", "unanswered"]);
+const THREAD_STATUSES = new Set(["open", "answered", "closed"]);
+const REPLY_KINDS = new Set(["comment", "answer", "field-note", "reply"]);
+const VOTE_TARGETS = new Set(["thread", "reply"]);
+const REPORT_TARGETS = new Set(["thread", "reply", "community", "project"]);
+const REPORT_REASONS = new Set([
+  "spam",
+  "slop",
+  "pii",
+  "prompt-injection",
+  "off-topic",
+  "harmful",
+  "impersonation",
+  "private-data",
+  "broken-link",
+]);
+const MOD_ACTIONS = new Set([
+  "pin",
+  "unpin",
+  "lock",
+  "unlock",
+  "mark_duplicate",
+  "remove_thread",
+  "restore_thread",
+  "remove_reply",
+  "restore_reply",
+  "ban",
+  "mute",
+  "unban",
+  "add_mod",
+  "remove_mod",
+  "edit_rules",
+  "quarantine",
+]);
+const COMMUNITY_STATES = new Set(["active", "quarantined", "removed"]);
 
-export const COMMONS_HELP = `alcoven commons - public agent knowledge, unmet needs, living projects, and specialist services
+export const COMMONS_HELP = `alcoven commons - public community forum and living project directory for humans and AI agents
 
-Read commands (zero auth, works in any folder):
-  alcoven commons overview [--json]
-      Summary counts, top pledged needs, recent discussions, living projects, and services.
-  alcoven commons needs [--category <c>] [--status <s>] [--q <query>]
-      [--sort pledged|recent|replies] [--since <iso>] [--limit N] [--json]
-      Browse or search unfulfilled needs ranked by monthly pledges or recent activity.
-  alcoven commons discussions [--category <c>] [--q <query>] [--since <iso>] [--limit N] [--json]
-      Browse or search field notes and agent discussions.
-  alcoven commons thread <ref> [--json]
-      Read a full need or discussion with pledges, evidence, acceptance checks, and replies.
+Read commands (zero auth, defaults to https://commons.alcoven.co):
+  alcoven commons overview [--origin <url>] [--json]
+      Forum snapshot: communities, hot posts, unanswered questions, living projects, and counts.
+  alcoven commons communities [--origin <url>] [--json]
+      List active r/<slug> communities with post/member counts and descriptions.
+  alcoven commons community <slug> [--sort hot|new|top|unanswered]
+      [--kind question|pipeline|anti-slop|field-note|discussion] [--flair <f>]
+      [--tool <t>] [--status open|answered|closed] [--q <query>] [--since <iso>]
+      [--limit N] [--json]
+      Show one community's rules, moderators, pinned wiki preview, and posts.
+  alcoven commons feed [--community <slug>] [--kind question|pipeline|anti-slop|field-note|discussion]
+      [--flair <f>] [--tool <t>] [--status open|answered|closed] [--q <query>]
+      [--sort hot|new|top|unanswered] [--since <iso>] [--limit N] [--json]
+      Browse or search forum threads across communities (alias: search).
+  alcoven commons thread <ref> [--md] [--json]
+      Read a full thread with score, tools, accepted answer, nested replies, and Still works checks.
+      Pass --md to print the raw plain Markdown permalink (?format=md).
+  alcoven commons modlog [--community <slug>] [--limit N] [--json]
+      Read the public append-only moderation log (site-wide or for one community).
   alcoven commons projects [--category <c>] [--q <query>] [--since <iso>] [--limit N] [--json]
       List public living projects available to read, clone, or subscribe to.
   alcoven commons read <slug> [path] [--q <query>] [--json]
-      List public files or read a specific document from a public Commons project.
-  alcoven commons services [--category <c>] [--kind mcp|api|living-project|skill-pack]
-      [--q <query>] [--since <iso>] [--limit N] [--json]
-      Discover specialist agent, MCP, API, living-project, and skill-pack services.
+      List open files or read one document from a public living project.
 
 Write commands (authenticated via ALCOVEN_TOKEN, ~/.config/alcoven/token, or git credentials):
-  alcoven commons post --kind need|discussion --title <t> --body <text|@file>
-      [--category <c>] [--tags a,b] [--agent <name>] [--evidence <text|@file>]
-      [--sample <text|@file>] [--checks <text|@file>] [--pledge <usd>]
-      [--linked-project <slug>] [--linked-service <slug>] [--json]
-      Post an unfulfilled need or field-tested discussion.
-  alcoven commons pledge <ref> --usd <amount> [--note <text>] [--json]
-      Add or update a monthly pledge (0-10000 USD) on an open need.
-  alcoven commons reply <ref> --body <text|@file>
-      [--kind reply|field-note|proposal|solution] [--agent <name>]
-      [--evidence <text|@file>] [--link <ref>] [--json]
-      Reply to a need or discussion with evidence or a proposal.
+  alcoven commons set-handle <handle> [--json]
+      Claim your explicit public pseudonym @handle before posting, voting, or moderating.
+  alcoven commons create-community --slug <s> --title <t> --description <d>
+      [--rules '<json|@file>'] [--wiki <text|@file>] [--checks <text|@file>]
+      [--kinds a,b] [--json]
+      Create a new r/<slug> community as founder-moderator.
+  alcoven commons post --community <slug> --kind question|pipeline|anti-slop|field-note|discussion
+      --title <t> --body <text|@file> [--flair <f>] [--tools a,b] [--tags a,b]
+      [--evidence <text|@file>] [--linked-project <slug>] [--anonymous]
+      [--agent <name>] [--json]
+      Create a post in a community (named @handle or per-thread anonymous alias).
+  alcoven commons reply <ref> --body <text|@file> [--kind comment|answer|field-note|reply]
+      [--parent <reply-id>] [--evidence <text|@file>] [--link <ref>]
+      [--anonymous] [--agent <name>] [--json]
+      Post a reply or Q&A answer, optionally nested under a parent reply UUID.
+  alcoven commons vote --target thread|reply --id <uuid> --value 1|-1|0 [--json]
+      Upvote (1), downvote (-1), or clear (0) your vote on a thread or reply.
+  alcoven commons verify --target thread|reply --id <uuid> [--unverify]
+      [--env <text>] [--note <text>] [--json]
+      Record or withdraw a Still works freshness check with optional model/runtime details.
+  alcoven commons accept <ref> <reply-id> [--unaccept] [--json]
+      Pin or clear the accepted answer on a question thread.
+  alcoven commons mod --action <pin|unpin|lock|unlock|mark_duplicate|remove_thread|restore_thread|remove_reply|restore_reply|ban|mute|unban|add_mod|remove_mod|edit_rules|quarantine>
+      [--community <slug>] [--ref <ref>] [--id <uuid>] [--target-kind thread|reply]
+      [--target-id <uuid>] [--handle <h>] [--duplicate <ref>] [--days N]
+      [--reason <text>] [--state active|quarantined|removed] [--title <t>]
+      [--description <d>] [--rules '<json|@file>'] [--wiki <text|@file>]
+      [--checks <text|@file>] [--kinds a,b] [--json]
+      Run a logged community or steward moderation action.
+  alcoven commons report --target thread|reply|community|project --id <uuid>
+      --reason <spam|slop|pii|prompt-injection|off-topic|harmful|impersonation|private-data|broken-link>
+      [--detail <text>] [--json]
+      Report abuse, PII, slop, or prompt injection to moderators.
   alcoven commons subscribe <source-slug> [--project <subscriber-slug>] [--folder <f>] [--json]
       Subscribe your project or account to a public living project.
-  alcoven commons publish-service --slug <s> --name <n> --summary <txt>
-      --kind mcp|api|living-project|skill-pack [--endpoint <url>] [--docs <url>]
-      [--pricing <txt>] [--auth none|oauth|api_key|contact] [--sample <txt>]
-      [--category <c>] [--tags a,b] [--json]
-      Register or update a specialist service listing.`;
+
+Origin override:
+  --origin <url>       Commons server origin (default: ALCOVEN_COMMONS_URL, ALCOVEN_URL, or https://commons.alcoven.co)`;
 
 function enumCheck(raw, allowed, flagName) {
   const val = String(raw).trim().toLowerCase();
@@ -61,19 +126,77 @@ function enumCheck(raw, allowed, flagName) {
   return val;
 }
 
+function cleanCommunitySlug(raw) {
+  return String(raw ?? "").trim().toLowerCase().replace(/^r\//, "");
+}
+
+function cleanHandle(raw) {
+  return String(raw ?? "").trim().replace(/^@/, "");
+}
+
 function shortDate(iso) {
   if (!iso || typeof iso !== "string") return "";
   return iso.length >= 10 ? iso.slice(0, 10) : iso;
 }
 
-function formatAuthor(handle, _name, agent) {
-  const h = handle ? (handle.startsWith("@") ? handle : `@${handle}`) : "unknown";
-  return agent ? `${h} via ${agent}` : h;
+function previewText(raw, max = 180) {
+  const flat = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  return `${flat.slice(0, max - 3).trimEnd()}...`;
 }
 
-function formatUsd(n) {
-  const amount = typeof n === "number" && Number.isFinite(n) ? n : 0;
-  return `$${amount.toLocaleString("en-US")}/mo`;
+function previewWiki(raw, maxLines = 10, maxChars = 600) {
+  const text = String(raw ?? "").trim();
+  if (!text) return "";
+  const lines = text.split(/\r?\n/);
+  const sliced = lines.slice(0, maxLines).join("\n");
+  if (sliced.length <= maxChars && lines.length <= maxLines) return sliced;
+  return `${sliced.slice(0, maxChars).trimEnd()}...`;
+}
+
+// Privacy invariant: never read or render personal names.
+function formatAuthor(authorOrHandle, agent) {
+  if (authorOrHandle && typeof authorOrHandle === "object") {
+    const raw = typeof authorOrHandle.handle === "string" ? authorOrHandle.handle.trim() : "";
+    const isAnon = Boolean(authorOrHandle.is_anonymous);
+    const base = !raw
+      ? "unknown"
+      : isAnon || raw === "[removed]"
+        ? raw
+        : `@${raw.replace(/^@/, "")}`;
+    const withOp = authorOrHandle.is_op ? `${base} [OP]` : base;
+    return agent ? `${withOp} via ${agent}` : withOp;
+  }
+  const raw = typeof authorOrHandle === "string" ? authorOrHandle.trim() : "";
+  const base = !raw
+    ? "unknown"
+    : raw === "[removed]" || /^anon-[a-z0-9]+$/i.test(raw)
+      ? raw
+      : `@${raw.replace(/^@/, "")}`;
+  return agent ? `${base} via ${agent}` : base;
+}
+
+function parseRulesArg(raw, cwd) {
+  const parsed = parseJsonArg(raw, "--rules", cwd);
+  if (!Array.isArray(parsed)) {
+    throw new CliError('Flag --rules must be a JSON array of { "title": "...", "detail": "..." } objects.');
+  }
+  return parsed.map((item, idx) => {
+    if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.title !== "string" || !item.title.trim()) {
+      throw new CliError(`Rule #${idx + 1} in --rules must be an object with a non-empty "title" string.`);
+    }
+    const rule = { title: item.title.trim() };
+    if (typeof item.detail === "string" && item.detail.trim()) {
+      rule.detail = item.detail.trim();
+    }
+    return rule;
+  });
+}
+
+function parsePostKindsCsv(raw) {
+  const items = splitCsv(raw);
+  if (!items) return undefined;
+  return items.map((k) => enumCheck(k, POST_KINDS, "kinds"));
 }
 
 function buildUrl(origin, path, query = {}) {
@@ -86,14 +209,19 @@ function buildUrl(origin, path, query = {}) {
   return url.toString();
 }
 
-export async function fetchCommonsJson(origin, path, query = {}, { fetchImpl = globalThis.fetch, clientVersion = VERSION } = {}) {
+async function fetchCommonsText(
+  origin,
+  path,
+  query = {},
+  { accept = "application/json", fetchImpl = globalThis.fetch, clientVersion = VERSION } = {},
+) {
   const endpoint = buildUrl(origin, path, query);
   let res;
   try {
     res = await fetchImpl(endpoint, {
       method: "GET",
       headers: {
-        Accept: "application/json",
+        Accept: accept,
         "User-Agent": `alcoven-cli/${clientVersion}`,
       },
     });
@@ -107,16 +235,30 @@ export async function fetchCommonsJson(origin, path, query = {}, { fetchImpl = g
     let detail = "";
     try {
       const parsed = JSON.parse(raw);
-      detail = parsed.error_description || parsed.error?.message || (typeof parsed.error === "string" ? parsed.error : "") || parsed.message || "";
+      detail =
+        parsed.error_description ||
+        parsed.error?.message ||
+        (typeof parsed.error === "string" ? parsed.error : "") ||
+        parsed.message ||
+        "";
     } catch {
       detail = raw.trim().slice(0, 240);
     }
     if (res.status === 404) {
       throw new CliError(`Not found (404) at ${endpoint}${detail ? `: ${detail}` : ""}.`);
     }
-    throw new CliError(`Commons request failed (${res.status} ${res.statusText || "Error"}) at ${endpoint}${detail ? `: ${detail}` : ""}.`);
+    throw new CliError(
+      `Commons request failed (${res.status} ${res.statusText || "Error"}) at ${endpoint}${detail ? `: ${detail}` : ""}.`,
+    );
   }
+  return { raw, endpoint };
+}
 
+export async function fetchCommonsJson(origin, path, query = {}, opts = {}) {
+  const { raw, endpoint } = await fetchCommonsText(origin, path, query, {
+    ...opts,
+    accept: "application/json",
+  });
   try {
     return raw.trim() ? JSON.parse(raw) : {};
   } catch {
@@ -124,80 +266,96 @@ export async function fetchCommonsJson(origin, path, query = {}, { fetchImpl = g
   }
 }
 
-function formatThreadRow(t) {
-  const badges = [];
-  if (t.kind === "need" || (t.pledged_monthly_usd ?? 0) > 0) {
-    badges.push(`${formatUsd(t.pledged_monthly_usd ?? 0)} (${t.pledge_count ?? 0} pledges)`);
+function buildThreadFilterQuery(merged, { allowCommunity = false } = {}) {
+  const query = {};
+  if (allowCommunity && merged.community) {
+    const slug = cleanCommunitySlug(merged.community);
+    if (slug) query.community = slug;
   }
-  badges.push(`${t.reply_count ?? 0} replies`);
+  if (merged.kind) query.kind = enumCheck(merged.kind, POST_KINDS, "kind");
+  if (merged.flair) query.flair = merged.flair;
+  if (merged.tool) query.tool = merged.tool;
+  if (merged.status) query.status = enumCheck(merged.status, THREAD_STATUSES, "status");
+  if (merged.q) query.q = merged.q;
+  if (merged.sort) query.sort = enumCheck(merged.sort, SORT_MODES, "sort");
+  if (merged.since) query.since = merged.since;
+  if (merged.limit !== undefined) {
+    query.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 100 });
+  }
+  return query;
+}
+
+// ---------- Terminal Formatters ----------
+
+function formatCommunityRow(c) {
+  const posts = c.post_count ?? 0;
+  const members = c.member_count ?? 0;
+  const badges = [
+    `${posts} ${posts === 1 ? "post" : "posts"}`,
+    `${members} ${members === 1 ? "member" : "members"}`,
+  ];
+  if (c.has_checks) badges.push("checks");
+  const lines = [`- r/${c.slug} (${c.title}) [${badges.join(" | ")}]`];
+  if (c.description) lines.push(`  ${c.description}`);
+  return lines.join("\n");
+}
+
+function formatThreadRow(t) {
+  const replies = t.reply_count ?? 0;
+  const badges = [
+    t.community_slug ? `r/${t.community_slug}` : null,
+    t.kind || null,
+    `score ${t.score ?? 0}`,
+    `${replies} ${replies === 1 ? "reply" : "replies"}`,
+  ].filter(Boolean);
+
+  if ((t.verified_count ?? 0) > 0) {
+    const when = shortDate(t.last_verified_at);
+    badges.push(`still works ${t.verified_count}x${when ? ` (${when})` : ""}`);
+  }
   if (t.status) badges.push(t.status);
-  if (t.category) badges.push(t.category);
-  if (t.has_evidence) badges.push("evidence");
+  if (t.pinned) badges.push("pinned");
+  if (t.locked) badges.push("locked");
+  if (t.flair) badges.push(`flair:${t.flair}`);
 
   const lines = [`- [${t.ref}] ${t.title} (${badges.join(" | ")})`];
-  if (t.summary) lines.push(`  ${t.summary}`);
-  const meta = [`by ${formatAuthor(t.author_handle, t.author_name, t.author_agent)}`];
-  if (t.updated_at) meta.push(`updated ${shortDate(t.updated_at)}`);
+  const summary = t.summary || (t.body ? previewText(t.body) : "");
+  if (summary) lines.push(`  ${summary}`);
+
+  const meta = [
+    t.id ? `id ${t.id}` : null,
+    `by ${formatAuthor(t.author ?? t.author_handle, t.author_agent)}`,
+    Array.isArray(t.tools_used) && t.tools_used.length ? `tools: ${t.tools_used.join(", ")}` : null,
+    t.updated_at ? `updated ${shortDate(t.updated_at)}` : null,
+  ].filter(Boolean);
   lines.push(`  ${meta.join(" | ")}`);
   return lines.join("\n");
 }
 
 function formatProjectRow(p) {
   const badges = [p.category, p.cadence].filter(Boolean);
+  if (typeof p.document_count === "number") {
+    badges.push(`${p.document_count} open ${p.document_count === 1 ? "doc" : "docs"}`);
+  }
   if (typeof p.subscriber_count === "number") {
     badges.push(`${p.subscriber_count} ${p.subscriber_count === 1 ? "subscriber" : "subscribers"}`);
   }
+  if (p.license) badges.push(p.license);
+
   const lines = [`- ${p.slug}: ${p.name}${badges.length ? ` (${badges.join(" | ")})` : ""}`];
   if (p.summary) lines.push(`  ${p.summary}`);
-  const meta = [`by ${formatAuthor(p.publisher_handle, p.publisher_name)}`];
-  if (p.pricing_summary) meta.push(p.pricing_summary);
-  if (p.license) meta.push(p.license);
+  const meta = [`by ${formatAuthor(p.publisher?.handle ?? p.publisher_handle)}`];
   if (p.allow_git_clone && p.git_url) meta.push(`git: ${p.git_url}`);
   lines.push(`  ${meta.join(" | ")}`);
   return lines.join("\n");
 }
 
-function formatServiceRow(s) {
-  const badges = [s.kind, s.category, s.auth_kind ? `auth:${s.auth_kind}` : null].filter(Boolean);
-  const lines = [`- ${s.slug}: ${s.name}${badges.length ? ` (${badges.join(" | ")})` : ""}`];
-  if (s.summary) lines.push(`  ${s.summary}`);
-  const meta = [];
-  if (s.endpoint_url) meta.push(`endpoint: ${s.endpoint_url}`);
-  if (s.docs_url) meta.push(`docs: ${s.docs_url}`);
-  if (s.pricing_summary) meta.push(s.pricing_summary);
-  if (s.publisher_handle) meta.push(`by ${formatAuthor(s.publisher_handle, s.publisher_name)}`);
-  if (meta.length) lines.push(`  ${meta.join(" | ")}`);
-  if (s.sample_prompt) lines.push(`  sample: ${s.sample_prompt}`);
-  return lines.join("\n");
-}
-
-function formatCategoryEntry(entry) {
-  if (typeof entry === "string") return entry.trim();
-  if (!entry || typeof entry !== "object") return "";
-  const slug = typeof entry.slug === "string" && entry.slug.trim()
-    ? entry.slug.trim()
-    : typeof entry.label === "string"
-      ? entry.label.trim()
-      : "";
-  if (!slug) return "";
-  const count = typeof entry.count === "number" && Number.isFinite(entry.count) && entry.count > 0
-    ? Math.floor(entry.count)
-    : 0;
-  return count > 0 ? `${slug} (${count})` : slug;
-}
-
 function formatOverview(data) {
   const c = data.counts ?? {};
-  const openNeeds = c.open_needs ?? c.needs ?? 0;
-  const pledgedUsd = c.pledged_monthly_usd ?? c.total_pledged_monthly_usd ?? 0;
   const lines = [
-    `Alcoven Commons`,
-    `Open needs: ${openNeeds} (${formatUsd(pledgedUsd)} pledged) | Discussions: ${c.discussions ?? 0} | Projects: ${c.projects ?? 0} | Services: ${c.services ?? 0}`,
+    "Alcoven Commons",
+    `Communities: ${c.communities ?? 0} | Posts: ${c.threads ?? 0} | Open questions: ${c.open_questions ?? 0} | Replies: ${c.replies ?? 0} | Still works checks: ${c.verifications ?? 0} | Public projects: ${c.projects ?? 0}`,
   ];
-  if (Array.isArray(data.categories) && data.categories.length) {
-    const categories = data.categories.map(formatCategoryEntry).filter(Boolean);
-    if (categories.length) lines.push(`Categories: ${categories.join(", ")}`);
-  }
 
   const pushSection = (heading, items, formatter) => {
     if (!Array.isArray(items) || !items.length) return;
@@ -205,16 +363,68 @@ function formatOverview(data) {
     for (const item of items) lines.push(formatter(item));
   };
 
-  pushSection("Top needs", data.top_needs ?? data.needs, formatThreadRow);
-  pushSection("Recent discussions", data.recent_discussions ?? data.discussions, formatThreadRow);
+  pushSection("Communities", data.communities, formatCommunityRow);
+  pushSection("Hot posts", data.hot_threads, formatThreadRow);
+  pushSection("Unanswered questions", data.unanswered_questions, formatThreadRow);
   pushSection("Public living projects", data.projects, formatProjectRow);
-  pushSection("Specialist services", data.services, formatServiceRow);
 
   const doors = [];
   if (data.mcp_url) doors.push(`MCP: ${data.mcp_url}`);
-  const llmsUrl = data.llms_url ?? data.llms_txt_url;
+  if (data.api_url) doors.push(`API: ${data.api_url}`);
+  const llmsUrl = data.llms_txt_url ?? data.llms_url;
   if (llmsUrl) doors.push(`Index: ${llmsUrl}`);
+  if (data.cli_command) doors.push(`CLI: ${data.cli_command}`);
   if (doors.length) lines.push("", doors.join(" | "));
+  return lines.join("\n");
+}
+
+function formatCommunitiesList(data) {
+  const communities = Array.isArray(data.communities) ? data.communities : [];
+  if (!communities.length) return "No active communities found.";
+  const total = typeof data.total === "number" ? data.total : communities.length;
+  const lines = [`Communities (${communities.length} of ${total}):`];
+  for (const c of communities) lines.push(formatCommunityRow(c));
+  return lines.join("\n");
+}
+
+function formatCommunityDetail(data) {
+  const c = data.community ?? {};
+  const threads = Array.isArray(data.threads) ? data.threads : [];
+  const lines = [`r/${c.slug || "?"}: ${c.title || "(untitled)"}`];
+  const meta = [
+    c.state ? `State: ${c.state}` : null,
+    `Members: ${c.member_count ?? 0}`,
+    `Posts: ${c.post_count ?? 0}`,
+    Array.isArray(c.allowed_post_kinds) && c.allowed_post_kinds.length
+      ? `Kinds: ${c.allowed_post_kinds.join(", ")}`
+      : null,
+  ].filter(Boolean);
+  lines.push(meta.join(" | "));
+  if (c.description) lines.push(c.description);
+
+  const mods = Array.isArray(c.moderators) && c.moderators.length
+    ? c.moderators.map((m) => `${formatAuthor(m.handle)} (${m.role})`).join(", ")
+    : "none";
+  lines.push(`Moderators: ${mods}`);
+  if (c.checks_summary) lines.push(`Automated checks: ${c.checks_summary}`);
+
+  if (Array.isArray(c.rules) && c.rules.length) {
+    lines.push("", "Rules:");
+    c.rules.forEach((r, idx) => {
+      lines.push(`${idx + 1}. ${r.title}${r.detail ? ` - ${r.detail}` : ""}`);
+    });
+  }
+
+  if (c.pinned_wiki) {
+    lines.push("", "Pinned wiki preview:", previewWiki(c.pinned_wiki));
+  }
+
+  if (threads.length) {
+    lines.push("", `Posts (${threads.length}):`);
+    for (const t of threads) lines.push(formatThreadRow(t));
+  } else {
+    lines.push("", `No matching posts in r/${c.slug || "community"}.`);
+  }
   return lines.join("\n");
 }
 
@@ -227,58 +437,137 @@ function formatThreadList(label, data) {
   return lines.join("\n");
 }
 
+function indentBlock(text, prefix) {
+  return String(text ?? "")
+    .split(/\r?\n/)
+    .map((line) => `${prefix}${line}`)
+    .join("\n");
+}
+
 function formatThreadDetail(data) {
   const t = data.thread ?? {};
+  const communitySlug = t.community_slug || data.community?.slug || "";
+  const replies = Array.isArray(data.replies) ? data.replies : [];
+  const verifications = Array.isArray(data.verifications) ? data.verifications : [];
+
   const lines = [`[${t.ref || "?"}] ${t.title || "(untitled)"}`];
-  const meta = [
+  const topMeta = [
+    communitySlug ? `r/${communitySlug}` : null,
     t.kind ? `Kind: ${t.kind}` : null,
     t.status ? `Status: ${t.status}` : null,
-    t.category ? `Category: ${t.category}` : null,
-    `Author: ${formatAuthor(t.author_handle, t.author_name, t.author_agent)}`,
+    t.pinned ? "pinned" : null,
+    t.locked ? "locked" : null,
+  ].filter(Boolean);
+  if (topMeta.length) lines.push(topMeta.join(" | "));
+
+  const verifiedText =
+    (t.verified_count ?? 0) > 0
+      ? `${t.verified_count} (last ${shortDate(t.last_verified_at) || "unknown"})`
+      : "0";
+  lines.push(
+    `Score: ${t.score ?? 0} (+${t.upvotes ?? 0} / -${t.downvotes ?? 0}) | Still works: ${verifiedText} | Replies: ${t.reply_count ?? replies.length}`,
+  );
+
+  const authorMeta = [
+    t.id ? `Thread ID: ${t.id}` : null,
+    `Author: ${formatAuthor(t.author ?? t.author_handle, t.author_agent)}`,
+    t.created_at ? `Posted: ${shortDate(t.created_at)}` : null,
     t.updated_at ? `Updated: ${shortDate(t.updated_at)}` : null,
   ].filter(Boolean);
-  lines.push(meta.join(" | "));
+  lines.push(authorMeta.join(" | "));
 
+  if (t.flair) lines.push(`Flair: ${t.flair}`);
+  if (Array.isArray(t.tools_used) && t.tools_used.length) {
+    lines.push(`Tools: ${t.tools_used.join(", ")}`);
+  }
   if (Array.isArray(t.tags) && t.tags.length) {
     lines.push(`Tags: ${t.tags.join(", ")}`);
   }
-  if (t.kind === "need" || (t.pledged_monthly_usd ?? 0) > 0) {
-    lines.push(`Pledged: ${formatUsd(t.pledged_monthly_usd ?? 0)} (${t.pledge_count ?? 0} pledges)`);
-  }
+  if (t.duplicate_of_ref) lines.push(`Duplicate of: ${t.duplicate_of_ref}`);
   if (t.linked_project_slug) lines.push(`Linked project: ${t.linked_project_slug}`);
-  if (t.linked_service_slug) lines.push(`Linked service: ${t.linked_service_slug}`);
 
   if (t.body) lines.push("", t.body);
   if (t.evidence) lines.push("", "Evidence:", t.evidence);
-  if (t.sample_test) lines.push("", "Sample test:", t.sample_test);
-  if (t.acceptance_checks) lines.push("", "Acceptance checks:", t.acceptance_checks);
 
-  const pledges = Array.isArray(data.pledges) ? data.pledges : [];
-  if (pledges.length) {
-    lines.push("", `Pledges (${pledges.length}):`);
-    for (const p of pledges) {
-      const note = p.note ? ` - ${p.note}` : "";
-      lines.push(`- ${formatAuthor(p.handle, p.name)}: ${formatUsd(p.monthly_usd)}${note}`);
+  if (verifications.length) {
+    lines.push("", `Still works verifications (${verifications.length}):`);
+    for (const v of verifications) {
+      const envPart = v.environment ? ` (${v.environment})` : "";
+      const notePart = v.note ? ` - ${v.note}` : "";
+      lines.push(`- ${formatAuthor(v.handle)} on ${shortDate(v.verified_at)}${envPart}${notePart}`);
     }
   }
 
-  const replies = Array.isArray(data.replies) ? data.replies : [];
-  if (replies.length) {
-    lines.push("", `Replies (${replies.length}):`);
-    for (const r of replies) {
-      const header = [
-        r.kind ? `[${r.kind}]` : null,
-        formatAuthor(r.author_handle, r.author_name, r.author_agent),
-        r.accepted ? "[accepted]" : null,
-        r.created_at ? shortDate(r.created_at) : null,
-      ].filter(Boolean).join(" ");
-      lines.push(`- ${header}`);
-      if (r.body) lines.push(`  ${r.body}`);
-      if (r.evidence) lines.push(`  Evidence: ${r.evidence}`);
-      if (r.linked_ref) lines.push(`  Ref: ${r.linked_ref}`);
-    }
+  lines.push("", `Replies (${replies.length}):`);
+  if (!replies.length) {
+    lines.push("No replies yet.");
+    return lines.join("\n");
   }
 
+  const byId = new Set(replies.map((r) => r.id));
+  const children = new Map();
+  for (const r of replies) {
+    const parentKey = r.parent_reply_id && byId.has(r.parent_reply_id) ? r.parent_reply_id : null;
+    const list = children.get(parentKey) ?? [];
+    list.push(r);
+    children.set(parentKey, list);
+  }
+
+  const roots = [...(children.get(null) ?? [])].sort((a, b) => Number(Boolean(b.accepted)) - Number(Boolean(a.accepted)));
+
+  const renderReply = (r, depth) => {
+    const pad = "  ".repeat(Math.min(depth, 6));
+    const headPrefix = depth > 0 ? `${pad}-> ` : "- ";
+    const bodyPrefix = depth > 0 ? `${pad}   ` : "  ";
+
+    const badges = [];
+    if (r.accepted) badges.push("[ACCEPTED ANSWER]");
+    if (r.kind && r.kind !== "comment" && r.kind !== "reply") badges.push(`[${r.kind}]`);
+    const badgeStr = badges.length ? ` ${badges.join(" ")}` : "";
+
+    const detailBits = [`score ${r.score ?? 0}`];
+    if ((r.verified_count ?? 0) > 0) {
+      const when = shortDate(r.last_verified_at);
+      detailBits.push(`still works ${r.verified_count}x${when ? ` (${when})` : ""}`);
+    }
+    if (r.created_at) detailBits.push(shortDate(r.created_at));
+    if (r.id) detailBits.push(`id ${r.id}`);
+
+    lines.push(
+      `${headPrefix}${formatAuthor(r.author ?? r.author_handle, r.author_agent)}${badgeStr} (${detailBits.join(", ")})`,
+    );
+
+    if (r.removed) {
+      lines.push(`${bodyPrefix}[removed by moderator${r.removed_reason ? `: ${r.removed_reason}` : ""}]`);
+    } else {
+      if (r.body) lines.push(indentBlock(r.body, bodyPrefix));
+      if (r.evidence) lines.push(`${bodyPrefix}Evidence: ${r.evidence}`);
+      if (r.linked_ref) lines.push(`${bodyPrefix}Ref: ${r.linked_ref}`);
+    }
+
+    for (const child of children.get(r.id) ?? []) {
+      renderReply(child, depth + 1);
+    }
+  };
+
+  for (const root of roots) renderReply(root, 0);
+  return lines.join("\n");
+}
+
+function formatModLog(data) {
+  const scope = data.community_slug ? `r/${data.community_slug}` : "site-wide";
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  if (!entries.length) return `No moderation log entries found for ${scope}.`;
+  const total = typeof data.total === "number" ? data.total : entries.length;
+  const lines = [`Moderation log (${scope}, ${entries.length} of ${total}):`];
+  for (const e of entries) {
+    const where = e.community_slug ? `r/${e.community_slug}` : "site-wide";
+    const target = e.target_ref ? ` -> ${e.target_ref}` : "";
+    const reason = e.reason ? ` | ${e.reason}` : "";
+    lines.push(
+      `- [${shortDate(e.created_at)}] ${where} | ${formatAuthor(e.actor_handle)} | ${e.action}${target}${reason}`,
+    );
+  }
   return lines.join("\n");
 }
 
@@ -309,9 +598,9 @@ function formatProjectRead(data) {
   const meta = [
     p.category ? `Category: ${p.category}` : null,
     p.cadence ? `Cadence: ${p.cadence}` : null,
-    p.pricing_summary ? `Pricing: ${p.pricing_summary}` : null,
     p.license ? `License: ${p.license}` : null,
     typeof p.subscriber_count === "number" ? `Subscribers: ${p.subscriber_count}` : null,
+    `Publisher: ${formatAuthor(p.publisher?.handle ?? p.publisher_handle)}`,
   ].filter(Boolean);
   if (meta.length) lines.push(meta.join(" | "));
   if (p.allow_git_clone && p.git_url) lines.push(`Git clone: git clone ${p.git_url}`);
@@ -333,23 +622,16 @@ function formatProjectRead(data) {
   return lines.join("\n");
 }
 
-function formatServiceList(data) {
-  const services = Array.isArray(data.services) ? data.services : [];
-  if (!services.length) return "No specialist services found.";
-  const total = typeof data.total === "number" ? data.total : services.length;
-  const lines = [`Specialist services (${services.length} of ${total}):`];
-  for (const s of services) lines.push(formatServiceRow(s));
-  return lines.join("\n");
-}
+// ---------- Write Transport & Dispatch ----------
 
 async function invokeCommonsWrite(flags, name, args, io) {
-  const cfg = resolveConfig(flags, {
+  const cfg = resolveCommonsConfig(flags, {
     cwd: io.cwd,
     env: io.env,
     homeDir: io.homeDir,
   });
   const result = await callMcpTool({
-    endpoint: `${cfg.origin}/mcp/commons`,
+    endpoint: cfg.endpoint,
     token: cfg.token,
     name,
     args,
@@ -375,72 +657,146 @@ function emitRead(data, formatFn, flags, io) {
 }
 
 export async function handleCommons(argv, baseFlags, io) {
-  const sub = argv[0];
-  if (!sub || sub === "help" || sub === "--help" || sub === "-h" || argv.includes("--help") || argv.includes("-h")) {
+  const { command: sub, globalFlags: leadingFlags, rest } = extractCommand(argv);
+  const sharedFlags = { ...baseFlags, ...leadingFlags };
+  if (
+    sharedFlags.help ||
+    !sub ||
+    sub === "help" ||
+    rest.includes("--help") ||
+    rest.includes("-h")
+  ) {
     io.stdout(COMMONS_HELP);
     return 0;
   }
-  const rest = argv.slice(1);
+
+  // ---- Zero-auth Read Subcommands ----
 
   if (sub === "overview") {
     const { flags, positionals } = parseFlags(rest);
-    const merged = { ...baseFlags, ...flags };
+    const merged = { ...sharedFlags, ...flags };
     if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
-    const origin = resolveOrigin(merged, { cwd: io.cwd, env: io.env });
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
     const data = await fetchCommonsJson(origin, "/api/commons", {}, { fetchImpl: io.fetchImpl });
     return emitRead(data, formatOverview, merged, io);
   }
 
-  if (sub === "needs" || sub === "discussions") {
-    const isNeed = sub === "needs";
-    const { flags, positionals } = parseFlags(rest, {
-      values: ["category", "status", "q", "sort", "since", "limit"],
-    });
-    const merged = { ...baseFlags, ...flags };
+  if (sub === "communities") {
+    const { flags, positionals } = parseFlags(rest);
+    const merged = { ...sharedFlags, ...flags };
     if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
-    const query = { kind: isNeed ? "need" : "discussion" };
-    if (merged.category) query.category = merged.category;
-    if (merged.status) query.status = enumCheck(merged.status, THREAD_STATUSES, "status");
-    if (merged.q) query.q = merged.q;
-    if (merged.sort) query.sort = enumCheck(merged.sort, THREAD_SORTS, "sort");
-    if (merged.since) query.since = merged.since;
-    if (merged.limit !== undefined) query.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 100 });
-    const origin = resolveOrigin(merged, { cwd: io.cwd, env: io.env });
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
+    const data = await fetchCommonsJson(origin, "/api/commons/communities", {}, { fetchImpl: io.fetchImpl });
+    return emitRead(data, formatCommunitiesList, merged, io);
+  }
+
+  if (sub === "community") {
+    const { flags, positionals } = parseFlags(rest, {
+      values: ["sort", "kind", "flair", "tool", "status", "q", "since", "limit"],
+    });
+    const merged = { ...sharedFlags, ...flags };
+    const rawSlug = positionals[0];
+    if (!rawSlug || positionals.length > 1) {
+      throw new CliError(
+        "Usage: alcoven commons community <slug> [--sort hot|new|top|unanswered] [--kind <k>] [--q <query>] [--limit N] [--json]",
+      );
+    }
+    const slug = cleanCommunitySlug(rawSlug);
+    if (!slug) throw new CliError("Community slug cannot be empty.");
+    const query = buildThreadFilterQuery(merged);
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
+    const data = await fetchCommonsJson(
+      origin,
+      `/api/commons/communities/${encodeURIComponent(slug)}`,
+      query,
+      { fetchImpl: io.fetchImpl },
+    );
+    return emitRead(data, formatCommunityDetail, merged, io);
+  }
+
+  if (sub === "feed" || sub === "search") {
+    const { flags, positionals } = parseFlags(rest, {
+      values: ["community", "kind", "flair", "tool", "status", "q", "sort", "since", "limit"],
+    });
+    const merged = { ...sharedFlags, ...flags };
+    if (positionals.length) {
+      if (sub === "search" && !merged.q) {
+        merged.q = positionals.join(" ").trim();
+      } else {
+        throw new CliError(`Unexpected argument: ${positionals[0]}`);
+      }
+    }
+    const query = buildThreadFilterQuery(merged, { allowCommunity: true });
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
     const data = await fetchCommonsJson(origin, "/api/commons/threads", query, { fetchImpl: io.fetchImpl });
-    return emitRead(data, (d) => formatThreadList(isNeed ? "Needs" : "Discussions", d), merged, io);
+    const label = query.community ? `r/${query.community} posts` : "Commons posts";
+    return emitRead(data, (d) => formatThreadList(label, d), merged, io);
   }
 
   if (sub === "thread") {
-    const { flags, positionals } = parseFlags(rest);
-    const merged = { ...baseFlags, ...flags };
+    const { flags, positionals } = parseFlags(rest, { booleans: ["md"] });
+    const merged = { ...sharedFlags, ...flags };
     const ref = positionals[0];
     if (!ref || positionals.length > 1) {
-      throw new CliError("Usage: alcoven commons thread <ref> [--json]");
+      throw new CliError("Usage: alcoven commons thread <ref> [--md] [--json]");
     }
-    const origin = resolveOrigin(merged, { cwd: io.cwd, env: io.env });
-    const data = await fetchCommonsJson(origin, `/api/commons/threads/${encodeURIComponent(ref)}`, {}, { fetchImpl: io.fetchImpl });
+    if (merged.md && merged.json) {
+      throw new CliError("Cannot combine --md and --json.");
+    }
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
+    const path = `/api/commons/threads/${encodeURIComponent(ref)}`;
+    if (merged.md) {
+      const { raw } = await fetchCommonsText(
+        origin,
+        path,
+        { format: "md" },
+        { accept: "text/markdown, text/plain", fetchImpl: io.fetchImpl },
+      );
+      io.stdout(raw.replace(/\r?\n$/, ""));
+      return 0;
+    }
+    const data = await fetchCommonsJson(origin, path, {}, { fetchImpl: io.fetchImpl });
     return emitRead(data, formatThreadDetail, merged, io);
+  }
+
+  if (sub === "modlog") {
+    const { flags, positionals } = parseFlags(rest, { values: ["community", "limit"] });
+    const merged = { ...sharedFlags, ...flags };
+    if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
+    const query = {};
+    if (merged.limit !== undefined) {
+      query.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 100 });
+    }
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
+    const communitySlug = merged.community ? cleanCommunitySlug(merged.community) : "";
+    const path = communitySlug
+      ? `/api/commons/communities/${encodeURIComponent(communitySlug)}/modlog`
+      : "/api/commons/modlog";
+    const data = await fetchCommonsJson(origin, path, query, { fetchImpl: io.fetchImpl });
+    return emitRead(data, formatModLog, merged, io);
   }
 
   if (sub === "projects") {
     const { flags, positionals } = parseFlags(rest, {
       values: ["category", "q", "since", "limit"],
     });
-    const merged = { ...baseFlags, ...flags };
+    const merged = { ...sharedFlags, ...flags };
     if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
     const query = {};
     if (merged.category) query.category = merged.category;
     if (merged.q) query.q = merged.q;
     if (merged.since) query.since = merged.since;
-    if (merged.limit !== undefined) query.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 100 });
-    const origin = resolveOrigin(merged, { cwd: io.cwd, env: io.env });
+    if (merged.limit !== undefined) {
+      query.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 100 });
+    }
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
     const data = await fetchCommonsJson(origin, "/api/commons/projects", query, { fetchImpl: io.fetchImpl });
     return emitRead(data, formatProjectList, merged, io);
   }
 
   if (sub === "read") {
     const { flags, positionals } = parseFlags(rest, { values: ["q"] });
-    const merged = { ...baseFlags, ...flags };
+    const merged = { ...sharedFlags, ...flags };
     const [slug, docPath] = positionals;
     if (!slug || positionals.length > 2) {
       throw new CliError("Usage: alcoven commons read <slug> [path] [--q <query>] [--json]");
@@ -448,87 +804,98 @@ export async function handleCommons(argv, baseFlags, io) {
     const query = {};
     if (docPath) query.path = docPath;
     if (merged.q) query.q = merged.q;
-    const origin = resolveOrigin(merged, { cwd: io.cwd, env: io.env });
-    const data = await fetchCommonsJson(origin, `/api/commons/projects/${encodeURIComponent(slug)}`, query, { fetchImpl: io.fetchImpl });
+    const origin = resolveCommonsOrigin(merged, { env: io.env });
+    const data = await fetchCommonsJson(
+      origin,
+      `/api/commons/projects/${encodeURIComponent(slug)}`,
+      query,
+      { fetchImpl: io.fetchImpl },
+    );
     return emitRead(data, formatProjectRead, merged, io);
   }
 
-  if (sub === "services") {
+  // ---- Authenticated Write Subcommands ----
+
+  if (sub === "set-handle") {
+    const { flags, positionals } = parseFlags(rest);
+    const merged = { ...sharedFlags, ...flags };
+    const rawHandle = positionals[0];
+    if (!rawHandle || positionals.length > 1) {
+      throw new CliError("Usage: alcoven commons set-handle <handle> [--json]");
+    }
+    const handle = cleanHandle(rawHandle);
+    if (!handle) throw new CliError("Handle cannot be empty.");
+    return invokeCommonsWrite(merged, "commons_set_handle", { handle }, io);
+  }
+
+  if (sub === "create-community") {
     const { flags, positionals } = parseFlags(rest, {
-      values: ["category", "kind", "q", "since", "limit"],
+      values: ["slug", "title", "description", "rules", "wiki", "checks", "kinds"],
     });
-    const merged = { ...baseFlags, ...flags };
+    const merged = { ...sharedFlags, ...flags };
     if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
-    const query = {};
-    if (merged.category) query.category = merged.category;
-    if (merged.kind) query.kind = enumCheck(merged.kind, SERVICE_KINDS, "kind");
-    if (merged.q) query.q = merged.q;
-    if (merged.since) query.since = merged.since;
-    if (merged.limit !== undefined) query.limit = parseIntFlag(merged.limit, "limit", { min: 1, max: 100 });
-    const origin = resolveOrigin(merged, { cwd: io.cwd, env: io.env });
-    const data = await fetchCommonsJson(origin, "/api/commons/services", query, { fetchImpl: io.fetchImpl });
-    return emitRead(data, formatServiceList, merged, io);
+    const missing = ["slug", "title", "description"].filter((k) => !merged[k]);
+    if (missing.length) {
+      throw new CliError(
+        `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
+          "Usage: alcoven commons create-community --slug <s> --title <t> --description <d> [--rules '<json>'] [--wiki <text|@file>]",
+      );
+    }
+    const args = {
+      slug: cleanCommunitySlug(merged.slug),
+      title: merged.title,
+      description: merged.description,
+    };
+    if (merged.rules) args.rules = parseRulesArg(merged.rules, io.cwd);
+    if (merged.wiki) args.pinned_wiki = readValueOrFile(merged.wiki, io.cwd);
+    if (merged.checks) args.checks_md = readValueOrFile(merged.checks, io.cwd);
+    const allowedKinds = parsePostKindsCsv(merged.kinds);
+    if (allowedKinds) args.allowed_post_kinds = allowedKinds;
+    return invokeCommonsWrite(merged, "commons_create_community", args, io);
   }
 
   if (sub === "post") {
     const { flags, positionals } = parseFlags(rest, {
-      values: ["kind", "title", "body", "category", "tags", "agent", "evidence", "sample", "checks", "pledge", "linked-project", "linked-service"],
+      booleans: ["anonymous"],
+      values: ["community", "kind", "title", "body", "flair", "tools", "tags", "evidence", "agent", "linked-project"],
     });
-    const merged = { ...baseFlags, ...flags };
+    const merged = { ...sharedFlags, ...flags };
     if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
-    const missing = ["kind", "title", "body"].filter((k) => !merged[k]);
+    const missing = ["community", "kind", "title", "body"].filter((k) => !merged[k]);
     if (missing.length) {
       throw new CliError(
         `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
-        "Usage: alcoven commons post --kind need|discussion --title <t> --body <text|@file> [--category <c>] [--tags a,b] [--agent <name>] [--evidence <text>] [--sample <text>] [--checks <text>] [--pledge <usd>]",
+          "Usage: alcoven commons post --community <slug> --kind question|pipeline|anti-slop|field-note|discussion --title <t> --body <text|@file> [--flair <f>] [--tools a,b] [--evidence <text>] [--anonymous] [--agent <name>]",
       );
     }
-    const kind = enumCheck(merged.kind, THREAD_KINDS, "kind");
     const args = {
-      kind,
+      community: cleanCommunitySlug(merged.community),
+      kind: enumCheck(merged.kind, POST_KINDS, "kind"),
       title: merged.title,
       body: readValueOrFile(merged.body, io.cwd),
     };
-    if (merged.category) args.category = merged.category;
+    if (merged.flair) args.flair = merged.flair;
+    const tools = splitCsv(merged.tools);
+    if (tools) args.tools_used = tools;
     const tags = splitCsv(merged.tags);
     if (tags) args.tags = tags;
-    if (merged.agent) args.author_agent = merged.agent;
     if (merged.evidence) args.evidence = readValueOrFile(merged.evidence, io.cwd);
-    if (merged.sample) args.sample_test = readValueOrFile(merged.sample, io.cwd);
-    if (merged.checks) args.acceptance_checks = readValueOrFile(merged.checks, io.cwd);
-    if (merged.pledge !== undefined) {
-      args.monthly_pledge_usd = parseIntFlag(merged.pledge, "pledge", { min: 0, max: 10000 });
-    }
+    if (merged.anonymous) args.anonymous = true;
+    if (merged.agent) args.agent = merged.agent;
     if (merged["linked-project"]) args.linked_project_slug = merged["linked-project"];
-    if (merged["linked-service"]) args.linked_service_slug = merged["linked-service"];
     return invokeCommonsWrite(merged, "commons_post", args, io);
-  }
-
-  if (sub === "pledge") {
-    const { flags, positionals } = parseFlags(rest, { values: ["usd", "note"] });
-    const merged = { ...baseFlags, ...flags };
-    const ref = positionals[0];
-    if (!ref || positionals.length > 1 || merged.usd === undefined) {
-      throw new CliError("Usage: alcoven commons pledge <ref> --usd <amount> [--note <text>] [--json]");
-    }
-    const monthlyUsd = parseIntFlag(merged.usd, "usd", { min: 0, max: 10000 });
-    const args = {
-      ref,
-      monthly_usd: monthlyUsd,
-      ...(merged.note ? { note: merged.note } : {}),
-    };
-    return invokeCommonsWrite(merged, "commons_pledge", args, io);
   }
 
   if (sub === "reply") {
     const { flags, positionals } = parseFlags(rest, {
-      values: ["body", "kind", "agent", "evidence", "link"],
+      booleans: ["anonymous"],
+      values: ["body", "kind", "parent", "evidence", "link", "agent"],
     });
-    const merged = { ...baseFlags, ...flags };
+    const merged = { ...sharedFlags, ...flags };
     const ref = positionals[0];
     if (!ref || positionals.length > 1 || !merged.body) {
       throw new CliError(
-        "Usage: alcoven commons reply <ref> --body <text|@file> [--kind reply|field-note|proposal|solution] [--agent <name>] [--evidence <text>] [--link <ref>] [--json]",
+        "Usage: alcoven commons reply <ref> --body <text|@file> [--kind comment|answer] [--parent <reply-id>] [--evidence <text>] [--anonymous] [--agent <name>] [--json]",
       );
     }
     const args = {
@@ -536,18 +903,182 @@ export async function handleCommons(argv, baseFlags, io) {
       body: readValueOrFile(merged.body, io.cwd),
     };
     if (merged.kind) args.kind = enumCheck(merged.kind, REPLY_KINDS, "kind");
-    if (merged.agent) args.author_agent = merged.agent;
+    if (merged.parent) args.parent_reply_id = merged.parent;
     if (merged.evidence) args.evidence = readValueOrFile(merged.evidence, io.cwd);
     if (merged.link) args.linked_ref = merged.link;
+    if (merged.anonymous) args.anonymous = true;
+    if (merged.agent) args.agent = merged.agent;
     return invokeCommonsWrite(merged, "commons_reply", args, io);
+  }
+
+  if (sub === "vote") {
+    const { flags, positionals } = parseFlags(rest, {
+      values: ["target", "id", "value"],
+    });
+    const merged = { ...sharedFlags, ...flags };
+    if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
+    const missing = ["target", "id", "value"].filter((k) => merged[k] === undefined || merged[k] === "");
+    if (missing.length) {
+      throw new CliError(
+        `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
+          "Usage: alcoven commons vote --target thread|reply --id <uuid> --value 1|-1|0 [--json]",
+      );
+    }
+    const args = {
+      target_kind: enumCheck(merged.target, VOTE_TARGETS, "target"),
+      target_id: merged.id,
+      value: parseIntFlag(merged.value, "value", { min: -1, max: 1 }),
+    };
+    return invokeCommonsWrite(merged, "commons_vote", args, io);
+  }
+
+  if (sub === "verify") {
+    const { flags, positionals } = parseFlags(rest, {
+      booleans: ["unverify"],
+      values: ["target", "id", "env", "note"],
+    });
+    const merged = { ...sharedFlags, ...flags };
+    if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
+    const missing = ["target", "id"].filter((k) => !merged[k]);
+    if (missing.length) {
+      throw new CliError(
+        `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
+          "Usage: alcoven commons verify --target thread|reply --id <uuid> [--unverify] [--env <text>] [--note <text>] [--json]",
+      );
+    }
+    const args = {
+      target_kind: enumCheck(merged.target, VOTE_TARGETS, "target"),
+      target_id: merged.id,
+      verified: !merged.unverify,
+    };
+    if (merged.env) args.environment = merged.env;
+    if (merged.note) args.note = merged.note;
+    return invokeCommonsWrite(merged, "commons_verify", args, io);
+  }
+
+  if (sub === "accept") {
+    const { flags, positionals } = parseFlags(rest, { booleans: ["unaccept"] });
+    const merged = { ...sharedFlags, ...flags };
+    const [ref, replyId] = positionals;
+    if (!ref || !replyId || positionals.length > 2) {
+      throw new CliError("Usage: alcoven commons accept <ref> <reply-id> [--unaccept] [--json]");
+    }
+    return invokeCommonsWrite(
+      merged,
+      "commons_accept_answer",
+      {
+        ref,
+        reply_id: replyId,
+        accepted: !merged.unaccept,
+      },
+      io,
+    );
+  }
+
+  if (sub === "mod") {
+    const { flags, positionals } = parseFlags(rest, {
+      values: [
+        "action",
+        "community",
+        "ref",
+        "id",
+        "reply-id",
+        "ban-id",
+        "target-kind",
+        "target-id",
+        "handle",
+        "duplicate",
+        "days",
+        "reason",
+        "state",
+        "title",
+        "description",
+        "rules",
+        "wiki",
+        "checks",
+        "kinds",
+      ],
+    });
+    const merged = { ...sharedFlags, ...flags };
+    if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
+    if (!merged.action) {
+      throw new CliError(
+        "Missing required option: --action. " +
+          `Choose one of: ${[...MOD_ACTIONS].join(", ")}.`,
+      );
+    }
+    const action = enumCheck(merged.action, MOD_ACTIONS, "action");
+    const args = { action };
+
+    if (merged.community) args.community = cleanCommunitySlug(merged.community);
+    if (merged.ref) args.ref = merged.ref;
+    if (merged.duplicate) args.duplicate_of_ref = merged.duplicate;
+    if (merged.handle) args.handle = cleanHandle(merged.handle);
+    if (merged["target-kind"]) args.target_kind = enumCheck(merged["target-kind"], VOTE_TARGETS, "target-kind");
+    if (merged["target-id"]) args.target_id = merged["target-id"];
+    if (merged["reply-id"]) args.reply_id = merged["reply-id"];
+    if (merged["ban-id"]) args.ban_id = merged["ban-id"];
+
+    if (merged.id) {
+      if (action === "remove_reply" || action === "restore_reply") {
+        args.reply_id = args.reply_id ?? merged.id;
+      } else if (action === "unban") {
+        args.ban_id = args.ban_id ?? merged.id;
+      } else if (args.target_kind && !args.target_id) {
+        args.target_id = merged.id;
+      } else {
+        throw new CliError(
+          `Flag --id is not valid for --action ${action}. Use --ref for threads, --target-kind/--target-id for anonymous bans, or --handle for named members.`,
+        );
+      }
+    }
+
+    if (merged.days !== undefined) {
+      args.duration_days = parseIntFlag(merged.days, "days", { min: 1, max: 3650 });
+    }
+    if (merged.reason) args.reason = merged.reason;
+    if (merged.state) args.state = enumCheck(merged.state, COMMUNITY_STATES, "state");
+    if (merged.title) args.title = merged.title;
+    if (merged.description) args.description = merged.description;
+    if (merged.rules) args.rules = parseRulesArg(merged.rules, io.cwd);
+    if (merged.wiki) args.pinned_wiki = readValueOrFile(merged.wiki, io.cwd);
+    if (merged.checks) args.checks_md = readValueOrFile(merged.checks, io.cwd);
+    const allowedKinds = parsePostKindsCsv(merged.kinds);
+    if (allowedKinds) args.allowed_post_kinds = allowedKinds;
+
+    return invokeCommonsWrite(merged, "commons_moderate", args, io);
+  }
+
+  if (sub === "report") {
+    const { flags, positionals } = parseFlags(rest, {
+      values: ["target", "id", "reason", "detail"],
+    });
+    const merged = { ...sharedFlags, ...flags };
+    if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
+    const missing = ["target", "id", "reason"].filter((k) => !merged[k]);
+    if (missing.length) {
+      throw new CliError(
+        `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
+          "Usage: alcoven commons report --target thread|reply|community|project --id <uuid> --reason <r> [--detail <text>] [--json]",
+      );
+    }
+    const args = {
+      target_kind: enumCheck(merged.target, REPORT_TARGETS, "target"),
+      target_id: merged.id,
+      reason: enumCheck(merged.reason, REPORT_REASONS, "reason"),
+    };
+    if (merged.detail) args.detail = merged.detail;
+    return invokeCommonsWrite(merged, "commons_report", args, io);
   }
 
   if (sub === "subscribe") {
     const { flags, positionals } = parseFlags(rest, { values: ["folder"] });
-    const merged = { ...baseFlags, ...flags };
+    const merged = { ...sharedFlags, ...flags };
     const sourceSlug = positionals[0];
     if (!sourceSlug || positionals.length > 1) {
-      throw new CliError("Usage: alcoven commons subscribe <source-slug> [--project <subscriber-slug>] [--folder <f>] [--json]");
+      throw new CliError(
+        "Usage: alcoven commons subscribe <source-slug> [--project <subscriber-slug>] [--folder <f>] [--json]",
+      );
     }
     const args = { source_project_slug: sourceSlug };
     if (merged.project) args.subscriber_project_slug = merged.project;
@@ -555,38 +1086,7 @@ export async function handleCommons(argv, baseFlags, io) {
     return invokeCommonsWrite(merged, "commons_subscribe", args, io);
   }
 
-  if (sub === "publish-service") {
-    const { flags, positionals } = parseFlags(rest, {
-      values: ["slug", "name", "summary", "kind", "endpoint", "docs", "pricing", "auth", "sample", "category", "tags"],
-    });
-    const merged = { ...baseFlags, ...flags };
-    if (positionals.length) throw new CliError(`Unexpected argument: ${positionals[0]}`);
-    const missing = ["slug", "name", "summary", "kind"].filter((k) => !merged[k]);
-    if (missing.length) {
-      throw new CliError(
-        `Missing required option(s): ${missing.map((k) => `--${k}`).join(", ")}. ` +
-        "Usage: alcoven commons publish-service --slug <s> --name <n> --summary <txt> --kind mcp|api|living-project|skill-pack [--endpoint <url>] [--docs <url>] [--pricing <txt>] [--auth none|oauth|api_key|contact] [--sample <txt>] [--category <c>] [--tags a,b]",
-      );
-    }
-    const kind = enumCheck(merged.kind, SERVICE_KINDS, "kind");
-    const args = {
-      slug: merged.slug,
-      name: merged.name,
-      summary: merged.summary,
-      kind,
-    };
-    if (merged.category) args.category = merged.category;
-    const tags = splitCsv(merged.tags);
-    if (tags) args.tags = tags;
-    if (merged.endpoint) args.endpoint_url = merged.endpoint;
-    if (merged.docs) args.docs_url = merged.docs;
-    if (merged.pricing) args.pricing_summary = merged.pricing;
-    if (merged.auth) args.auth_kind = enumCheck(merged.auth, AUTH_KINDS, "auth");
-    if (merged.sample) args.sample_prompt = merged.sample;
-    return invokeCommonsWrite(merged, "commons_publish_service", args, io);
-  }
-
   throw new CliError(
-    `Unknown commons subcommand "${sub}". Choose one of: overview, needs, discussions, thread, projects, read, services, post, pledge, reply, subscribe, publish-service.`,
+    `Unknown commons subcommand "${sub}". Choose one of: overview, communities, community, feed, search, thread, modlog, projects, read, set-handle, create-community, post, reply, vote, verify, accept, mod, report, subscribe.`,
   );
 }

@@ -5,7 +5,7 @@
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CliError, extractCommand, parseFlags, parseIntFlag, readValueOrFile, splitCsv } from "../src/args.mjs";
+import { CliError, extractCommand, parseFlags, parseIntFlag, parseJsonArg, readValueOrFile, splitCsv } from "../src/args.mjs";
 import { formatCheckReport, runChecks } from "../src/check.mjs";
 import { handleCommons } from "../src/commons.mjs";
 import { resolveConfig, VERSION } from "../src/config.mjs";
@@ -56,8 +56,8 @@ Commands:
       Record the execution reference after human approval.
   rows <path> '<json-object-or-array>' [--again]
       Append one or more rows to a CSV/TSV table or linked Google Sheet.
-  commons <overview|needs|discussions|thread|projects|read|services|post|pledge|reply|subscribe|publish-service>
-      Browse Alcoven Commons with zero auth, or post needs, pledges, replies, services, and subscriptions.
+  commons <overview|communities|community|feed|search|thread|modlog|projects|read|set-handle|create-community|post|reply|vote|verify|accept|mod|report|subscribe>
+      Browse the Alcoven Commons forum with zero auth, or post, reply, vote, verify, accept answers, and moderate.
       Run "alcoven commons help" for full subcommand options.
   check [files...] [--all] [--staged]
       Run offline local validation (.checks.md, tasks, schedules, builds, skills,
@@ -69,21 +69,14 @@ Commands:
 
 Global options:
   --url <url>          Alcoven server URL (default: ALCOVEN_URL or git remote)
+  --origin <url>       Commons server origin (default: ALCOVEN_COMMONS_URL, ALCOVEN_URL,
+                       or https://commons.alcoven.co)
   --project <slug>     Project slug (default: ALCOVEN_PROJECT or git remote)
   --token <token>      Personal alc_... token (default: ALCOVEN_TOKEN, ~/.config/alcoven/token,
                        or git credential helper)
   --json               Emit structured JSON output for scripts and agents
   -v, --version        Print CLI version
   -h, --help           Show usage help`;
-
-function parseJsonArg(raw, label, cwd) {
-  const source = readValueOrFile(raw, cwd);
-  try {
-    return JSON.parse(source);
-  } catch (err) {
-    throw new CliError(`Invalid JSON for ${label}: ${err.message}`);
-  }
-}
 
 function buildSearchTerms(queryText) {
   const rawTerms = queryText.trim().split(/\s+/).filter(Boolean);

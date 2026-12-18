@@ -9,9 +9,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 export const DEFAULT_ORIGIN = "https://app.alcoven.co";
+export const DEFAULT_COMMONS_ORIGIN = "https://commons.alcoven.co";
+export const COMMONS_DEDICATED_HOST = "commons.alcoven.co";
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+
+function firstNonEmpty(...values) {
+  for (const v of values) {
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return null;
+}
 
 /**
  * Parse an Alcoven git remote URL like https://app.alcoven.co/git/alcoven.git
@@ -158,32 +167,75 @@ export function readGitCredential(origin, { cwd = process.cwd() } = {}) {
   }
 }
 
-/**
- * Resolve server origin only (zero-auth path for public Commons reads).
- * Precedence: --url -> ALCOVEN_URL -> git remote origin -> https://app.alcoven.co.
- */
-export function resolveOrigin(flags = {}, options = {}) {
+function resolveToken(credentialOrigins, flags = {}, options = {}) {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
-  const detectRemote = options.detectRemote ?? detectGitRemote;
+  const homeDir = options.homeDir ?? homedir();
+  const credentialReader = options.readGitCredential ?? readGitCredential;
 
-  const rawUrl = flags.url ?? env.ALCOVEN_URL ?? null;
-  if (rawUrl) return parseServerUrl(rawUrl).origin;
-  return detectRemote(cwd)?.origin ?? DEFAULT_ORIGIN;
+  if (flags.token && String(flags.token).trim()) {
+    return { token: String(flags.token).trim(), tokenSource: "flag" };
+  }
+  if (env.ALCOVEN_TOKEN && String(env.ALCOVEN_TOKEN).trim()) {
+    return { token: String(env.ALCOVEN_TOKEN).trim(), tokenSource: "env" };
+  }
+  const fileToken = readTokenFile(join(homeDir, ".config", "alcoven", "token"));
+  if (fileToken) {
+    return { token: fileToken, tokenSource: "file" };
+  }
+  for (const credOrigin of credentialOrigins) {
+    const credToken = credentialReader(credOrigin, { cwd });
+    if (credToken) {
+      return { token: credToken, tokenSource: "git-credential" };
+    }
+  }
+  return { token: null, tokenSource: null };
 }
 
 /**
- * Resolve full CLI connection configuration without logging or printing secrets.
+ * Resolve the Alcoven Commons origin for zero-auth forum reads and authenticated writes.
+ * Precedence: --origin -> --url -> ALCOVEN_COMMONS_URL -> ALCOVEN_URL -> https://commons.alcoven.co.
+ */
+export function resolveCommonsOrigin(flags = {}, options = {}) {
+  const env = options.env ?? process.env;
+  const rawUrl = firstNonEmpty(flags.origin, flags.url, env.ALCOVEN_COMMONS_URL, env.ALCOVEN_URL);
+  if (rawUrl) return parseServerUrl(rawUrl).origin;
+  return DEFAULT_COMMONS_ORIGIN;
+}
+
+/**
+ * Resolve the Commons MCP endpoint for a given origin.
+ * On commons.alcoven.co the public MCP path is /mcp; on app.alcoven.co or custom origins it is /mcp/commons.
+ */
+export function resolveCommonsMcpEndpoint(origin) {
+  const normalized = parseServerUrl(origin).origin;
+  const host = new URL(normalized).hostname.toLowerCase();
+  return host === COMMONS_DEDICATED_HOST ? `${normalized}/mcp` : `${normalized}/mcp/commons`;
+}
+
+/**
+ * Resolve Commons connection config (origin, MCP endpoint, and Bearer token for writes).
+ * Only falls back to app.alcoven.co git credentials when targeting official commons.alcoven.co.
+ */
+export function resolveCommonsConfig(flags = {}, options = {}) {
+  const origin = resolveCommonsOrigin(flags, options);
+  const endpoint = resolveCommonsMcpEndpoint(origin);
+  const credentialOrigins =
+    origin === DEFAULT_COMMONS_ORIGIN ? [DEFAULT_COMMONS_ORIGIN, DEFAULT_ORIGIN] : [origin];
+  const { token, tokenSource } = resolveToken(credentialOrigins, flags, options);
+  return { origin, endpoint, token, tokenSource };
+}
+
+/**
+ * Resolve full CLI connection configuration for project MCP without logging or printing secrets.
  */
 export function resolveConfig(flags = {}, options = {}) {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
-  const homeDir = options.homeDir ?? homedir();
   const detectRemote = options.detectRemote ?? detectGitRemote;
-  const credentialReader = options.readGitCredential ?? readGitCredential;
 
   const remote = detectRemote(cwd);
-  const rawUrl = flags.url ?? env.ALCOVEN_URL ?? null;
+  const rawUrl = firstNonEmpty(flags.url, env.ALCOVEN_URL);
   const parsedUrl = rawUrl ? parseServerUrl(rawUrl) : null;
 
   const origin = parsedUrl?.origin ?? remote?.origin ?? DEFAULT_ORIGIN;
@@ -208,27 +260,6 @@ export function resolveConfig(flags = {}, options = {}) {
     endpoint = `${origin}/mcp`;
   }
 
-  let token = null;
-  let tokenSource = null;
-  if (flags.token && String(flags.token).trim()) {
-    token = String(flags.token).trim();
-    tokenSource = "flag";
-  } else if (env.ALCOVEN_TOKEN && String(env.ALCOVEN_TOKEN).trim()) {
-    token = String(env.ALCOVEN_TOKEN).trim();
-    tokenSource = "env";
-  } else {
-    const fileToken = readTokenFile(join(homeDir, ".config", "alcoven", "token"));
-    if (fileToken) {
-      token = fileToken;
-      tokenSource = "file";
-    } else {
-      const credToken = credentialReader(origin, { cwd });
-      if (credToken) {
-        token = credToken;
-        tokenSource = "git-credential";
-      }
-    }
-  }
-
+  const { token, tokenSource } = resolveToken([origin], flags, options);
   return { origin, endpoint, project, passProjectArg, token, tokenSource };
 }

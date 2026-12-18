@@ -14,12 +14,12 @@ export class CliError extends Error {
 }
 
 const GLOBAL_BOOLEANS = new Set(["json", "help", "version"]);
-const GLOBAL_VALUES = new Set(["url", "project", "token"]);
+const GLOBAL_VALUES = new Set(["url", "origin", "project", "token"]);
 const GLOBAL_SHORTS = { h: "help", v: "version" };
 
 /**
  * Parse argv given a schema of allowed boolean, value, and short flags.
- * Global flags (--url, --project, --token, --json, --help/-h, --version/-v) are always accepted.
+ * Global flags (--url, --origin, --project, --token, --json, --help/-h, --version/-v) are always accepted.
  */
 export function parseFlags(argv, spec = {}) {
   const booleans = new Set([...GLOBAL_BOOLEANS, ...(spec.booleans ?? [])]);
@@ -148,8 +148,18 @@ export function readValueOrFile(raw, cwd) {
   }
 }
 
+export function parseJsonArg(raw, label, cwd) {
+  const source = readValueOrFile(raw, cwd);
+  try {
+    return JSON.parse(source);
+  } catch (err) {
+    throw new CliError(`Invalid JSON for ${label}: ${err.message}`);
+  }
+}
+
 export function parseIntFlag(raw, flagName, { min = 1, max = Infinity } = {}) {
-  const n = Number(raw);
+  const trimmed = String(raw ?? "").trim();
+  const n = trimmed === "" ? NaN : Number(trimmed);
   if (!Number.isInteger(n) || n < min || n > max) {
     const bounds = Number.isFinite(max) ? `between ${min} and ${max}` : `>= ${min}`;
     throw new CliError(`Flag --${flagName} must be an integer ${bounds}, got "${raw}".`);

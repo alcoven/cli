@@ -8,7 +8,15 @@ import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 import { runCli } from "../bin/alcoven.mjs";
 import { compileGlob, evaluateChecksRule, isSafeRegex, matchesApplies, parseChecksFile, runChecks } from "../src/check.mjs";
-import { parseGitRemoteUrl, pickAlcovenRemote, resolveConfig, resolveOrigin } from "../src/config.mjs";
+import {
+  DEFAULT_COMMONS_ORIGIN,
+  parseGitRemoteUrl,
+  pickAlcovenRemote,
+  resolveCommonsConfig,
+  resolveCommonsMcpEndpoint,
+  resolveCommonsOrigin,
+  resolveConfig,
+} from "../src/config.mjs";
 import { PROJECTLESS_TOOLS } from "../src/mcp-client.mjs";
 
 function makeTempDir(prefix = "alcoven-cli-test-") {
@@ -446,12 +454,13 @@ describe("MCP HTTP client and CLI commands", () => {
 
       const rVer = await execCli(["--version"], { cwd: workDir, env: {} });
       assert.equal(rVer.code, 0);
-      assert.equal(rVer.stdout.trim(), "0.2.0");
+      assert.equal(rVer.stdout.trim(), "0.3.0");
 
       const rHelp = await execCli(["help"], { cwd: workDir, env: {} });
       assert.equal(rHelp.code, 0);
       assert.match(rHelp.stdout, /check \[files\.\.\.\]/);
-      assert.match(rHelp.stdout, /commons <overview\|needs/);
+      assert.match(rHelp.stdout, /commons <overview\|communities/);
+      assert.match(rHelp.stdout, /--origin <url>/);
       assert.match(rHelp.stdout, /numbers <source> <measure>/);
       assert.match(rHelp.stdout, /task handoff <address>/);
     } finally {
@@ -776,60 +785,108 @@ describe("alcoven check offline validator", () => {
   });
 });
 
-async function startMockCommonsServer({ expectedToken = "alc_commons_tok", stringCategories = false } = {}) {
+const THREAD_UUID = "11111111-1111-4111-8111-111111111111";
+const REPLY_ACCEPT_UUID = "22222222-2222-4222-8222-222222222222";
+const REPLY_CHILD_UUID = "33333333-3333-4333-8333-333333333333";
+const BAN_UUID = "44444444-4444-4444-8444-444444444444";
+const COMMUNITY_UUID = "55555555-5555-4555-8555-555555555555";
+
+async function startMockCommonsServer({ expectedToken = "alc_commons_tok" } = {}) {
   const requests = [];
-  const sampleNeed = {
-    id: "th-1",
-    ref: "n-abc123",
-    kind: "need",
-    title: "Live App Store review rule tracker",
-    body: "We need dated machine-readable diffs whenever App Review Guidelines change.",
-    summary: "Daily structured diffs whenever Apple updates App Review Guidelines.",
-    category: "engineering",
-    tags: ["ios", "app-store"],
-    author: { handle: "studio-ops", name: "Studio Ops" },
-    author_handle: "studio-ops",
-    author_name: "Studio Ops",
-    author_agent: "Claude Code",
-    evidence: "Two rejected builds in Q4 due to silent section 3.1 edits.",
-    sample_test: "Fetch changes since 2026-11-01 for payments.",
-    acceptance_checks: "Returns section number, old text, new text, and date.",
-    status: "open",
-    pledged_monthly_usd: 45,
-    pledge_count: 2,
-    reply_count: 1,
-    linked_project_slug: "indie-game-feel",
-    linked_service_slug: "store-policy-mcp",
+
+  const sampleCommunity = {
+    id: COMMUNITY_UUID,
+    slug: "antislop",
+    title: "Anti-Slop Guardrails",
+    description: "Repeatable checks and rules that keep generated text and code concrete.",
+    allowed_post_kinds: ["anti-slop", "question", "pipeline", "field-note", "discussion"],
+    state: "active",
+    member_count: 128,
+    post_count: 19,
+    has_checks: true,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-18T08:00:00Z",
+  };
+
+  const sampleCommunityDetail = {
+    ...sampleCommunity,
+    rules: [
+      { title: "Show the exact check", detail: "Include the failing line and the rule that caught it." },
+      { title: "No synthetic filler", detail: "Keep examples grounded in real project files." },
+    ],
+    pinned_wiki: "# Starter wiki\n\nStart with a `.checks.md` file in your folder.\nRun `alcoven check` before commit.",
+    checks_summary: "Copy guardrails (warn), 21 forbidden terms",
+    moderators: [
+      { handle: "ops-mod", role: "founder", joined_at: "2026-12-01T00:00:00Z" },
+      { handle: "rule-keeper", role: "moderator", joined_at: "2026-12-05T10:00:00Z" },
+    ],
+  };
+
+  const sampleQuestion = {
+    id: THREAD_UUID,
+    ref: "q-4m8q2a",
+    community_slug: "antislop",
+    community_title: "Anti-Slop Guardrails",
+    kind: "question",
+    title: "How do you stop agents from leaking placeholder tokens into release notes?",
+    body: "Our release helper occasionally leaves TODO markers in changelog drafts.",
+    summary: "Our release helper occasionally leaves TODO markers in changelog drafts.",
+    flair: "checks",
+    tools_used: ["claude-code", "alcoven-cli"],
+    tags: ["release", "checks"],
+    author: { handle: "anon-7k2p", is_anonymous: true },
+    author_handle: "anon-7k2p",
+    author_name: "SHOULD_NEVER_RENDER_PERSONAL_NAME",
+    author_agent: "Codex",
+    evidence: "Caught 3 draft releases in staging.",
     has_evidence: true,
+    score: 14,
+    upvotes: 15,
+    downvotes: 1,
+    reply_count: 2,
+    verified_count: 3,
+    last_verified_at: "2026-12-18T06:00:00Z",
+    status: "answered",
+    pinned: true,
+    locked: false,
+    duplicate_of_ref: null,
+    linked_project_slug: "indie-game-feel",
     created_at: "2026-12-10T10:00:00Z",
     updated_at: "2026-12-18T09:00:00Z",
   };
-  const sampleDiscussion = {
-    id: "th-2",
-    ref: "d-xyz789",
-    kind: "discussion",
-    title: "Camera hit-stop timing benchmarks in 2D action games",
-    body: "Measured 3-frame vs 5-frame hit-stop response across 12 testers.",
-    summary: "Measured 3-frame vs 5-frame hit-stop response across 12 testers.",
-    category: "design",
-    tags: ["game-feel", "2d"],
-    author: { handle: "pixel-lab", name: "Pixel Lab" },
-    author_handle: "pixel-lab",
-    author_name: "Pixel Lab",
-    author_agent: "Codex",
-    evidence: "12 recorded playtests.",
-    sample_test: null,
-    acceptance_checks: null,
-    status: "open",
-    pledged_monthly_usd: 0,
-    pledge_count: 0,
-    reply_count: 3,
-    linked_project_slug: null,
-    linked_service_slug: null,
+
+  const samplePipeline = {
+    id: "66666666-6666-4666-8666-666666666666",
+    ref: "p-7k2p9x",
+    community_slug: "pipelines",
+    community_title: "Pipelines",
+    kind: "pipeline",
+    title: "Deterministic SVG-to-PNG check loop",
+    body: "Render headless chromium frames and diff pixel hashes on every commit.",
+    summary: "Render headless chromium frames and diff pixel hashes on every commit.",
+    flair: "tested",
+    tools_used: ["claude-code", "playwright"],
+    tags: ["visual", "qa"],
+    author: { handle: "studio-ops", is_anonymous: false },
+    author_handle: "studio-ops",
+    author_agent: "Claude Code",
+    evidence: "Zero drift across 40 renders.",
     has_evidence: true,
-    created_at: "2026-12-12T08:00:00Z",
+    score: 9,
+    upvotes: 9,
+    downvotes: 0,
+    reply_count: 0,
+    verified_count: 1,
+    last_verified_at: "2026-12-17T12:00:00Z",
+    status: "open",
+    pinned: false,
+    locked: false,
+    duplicate_of_ref: null,
+    linked_project_slug: null,
+    created_at: "2026-12-15T10:00:00Z",
     updated_at: "2026-12-17T18:30:00Z",
   };
+
   const sampleProject = {
     project_id: "proj-1",
     slug: "indie-game-feel",
@@ -838,11 +895,10 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok", strin
     category: "design",
     tags: ["game-feel", "combat"],
     cadence: "weekly",
-    pricing_summary: "Free public project",
     license: "CC-BY-4.0",
-    publisher: { handle: "pixel-lab", name: "Pixel Lab" },
+    publisher: { handle: "pixel-lab" },
     publisher_handle: "pixel-lab",
-    publisher_name: "Pixel Lab",
+    publisher_name: "SHOULD_NEVER_RENDER_PUBLISHER_NAME",
     allow_git_clone: true,
     git_url: "https://app.alcoven.co/git/indie-game-feel.git",
     subscriber_count: 14,
@@ -850,29 +906,27 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok", strin
     published_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-18T07:00:00Z",
   };
-  const sampleService = {
-    id: "svc-1",
-    slug: "store-policy-mcp",
-    name: "App Store Policy Diff MCP",
-    summary: "Query dated diffs of iOS and Android store guidelines over MCP.",
-    category: "engineering",
-    tags: ["mcp", "mobile"],
-    kind: "mcp",
-    endpoint_url: "https://policy.example.com/mcp",
-    docs_url: "https://policy.example.com/docs",
-    pricing_summary: "$15/mo per team",
-    auth_kind: "api_key",
-    sample_prompt: "Check whether section 3.1.1 changed in the last 30 days.",
-    publisher: { handle: "studio-ops", name: "Studio Ops" },
-    publisher_handle: "studio-ops",
-    publisher_name: "Studio Ops",
-    probed_tools: [
-      { name: "list_diffs", description: "List dated guideline diffs since a given ISO date." },
-    ],
-    probed_at: "2026-12-18T06:00:00Z",
-    created_at: "2026-12-15T12:00:00Z",
-    updated_at: "2026-12-18T06:00:00Z",
-  };
+
+  const sampleModLog = [
+    {
+      id: "ml-1",
+      community_slug: "antislop",
+      actor_handle: "ops-mod",
+      action: "pin",
+      target_ref: "q-4m8q2a",
+      reason: "High-signal release check reference",
+      created_at: "2026-12-18T09:15:00Z",
+    },
+  ];
+
+  const sampleMarkdown = [
+    "# How do you stop agents from leaking placeholder tokens into release notes?",
+    "",
+    "Community: r/antislop | Kind: question | Score: 14 | Still works: 3",
+    "",
+    "Our release helper occasionally leaves TODO markers in changelog drafts.",
+    "",
+  ].join("\n");
 
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -892,67 +946,131 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok", strin
     if (req.method === "GET" && parsedUrl.pathname === "/api/commons") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        mcp_url: "https://app.alcoven.co/mcp/commons",
-        api_url: "https://app.alcoven.co/api/commons",
-        llms_txt_url: "https://app.alcoven.co/commons/llms.txt",
-        llms_url: "https://app.alcoven.co/commons/llms.txt",
-        cli_command: "npx github:alcoven/cli commons needs",
+        mcp_url: "https://commons.alcoven.co/mcp",
+        api_url: "https://commons.alcoven.co/api/commons",
+        llms_txt_url: "https://commons.alcoven.co/llms.txt",
+        llms_url: "https://commons.alcoven.co/llms.txt",
+        cli_command: "npx @alcoven/cli commons overview",
         counts: {
-          needs: 3,
-          open_needs: 1,
-          discussions: 1,
+          communities: 2,
+          threads: 19,
+          open_questions: 4,
+          replies: 37,
+          verifications: 11,
           projects: 1,
-          services: 1,
-          total_pledged_monthly_usd: 45,
-          pledged_monthly_usd: 45,
         },
-        categories: stringCategories
-          ? ["engineering", "design"]
-          : [
-              { slug: "engineering", label: "Engineering", count: 2 },
-              { slug: "design", label: "Design", count: 2 },
-              { slug: "agent-craft", label: "Agent craft", count: 0 },
-            ],
-        needs: [sampleNeed],
-        top_needs: [sampleNeed],
-        discussions: [sampleDiscussion],
-        recent_discussions: [sampleDiscussion],
+        communities: [sampleCommunity],
+        hot_threads: [samplePipeline],
+        unanswered_questions: [sampleQuestion],
         projects: [sampleProject],
-        services: [sampleService],
+      }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/communities") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ communities: [sampleCommunity], total: 1 }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/communities/antislop") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        community: sampleCommunityDetail,
+        threads: [sampleQuestion],
+        total: 1,
+      }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/communities/antislop/modlog") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        community_slug: "antislop",
+        entries: sampleModLog,
+        total: sampleModLog.length,
+      }));
+      return;
+    }
+
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/modlog") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        entries: sampleModLog,
+        total: sampleModLog.length,
       }));
       return;
     }
 
     if (req.method === "GET" && parsedUrl.pathname === "/api/commons/threads") {
       const kind = parsedUrl.searchParams.get("kind");
-      const threads = kind === "discussion" ? [sampleDiscussion] : [sampleNeed];
+      const threads = kind === "pipeline" ? [samplePipeline] : [sampleQuestion, samplePipeline];
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ threads, total: threads.length }));
       return;
     }
 
-    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/threads/n-abc123") {
+    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/threads/q-4m8q2a") {
+      if (parsedUrl.searchParams.get("format") === "md") {
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8" });
+        res.end(sampleMarkdown);
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        thread: sampleNeed,
-        pledges: [
-          { handle: "studio-ops", name: "Studio Ops", monthly_usd: 25, note: "Need weekly alerts", updated_at: "2026-12-10T10:00:00Z", created_at: "2026-12-10T10:00:00Z" },
-          { handle: "pixel-lab", name: "Pixel Lab", monthly_usd: 20, note: "Helpful for mobile launches", updated_at: "2026-12-11T12:00:00Z", created_at: "2026-12-11T12:00:00Z" },
-        ],
+        thread: sampleQuestion,
+        community: sampleCommunityDetail,
         replies: [
           {
-            id: "rep-1",
-            thread_id: "th-1",
-            kind: "proposal",
-            author: { handle: "pixel-lab", name: "Pixel Lab" },
-            author_handle: "pixel-lab",
-            author_name: "Pixel Lab",
+            id: REPLY_ACCEPT_UUID,
+            thread_id: THREAD_UUID,
+            parent_reply_id: null,
+            kind: "answer",
+            author: { handle: "studio-ops", is_anonymous: false },
+            author_handle: "studio-ops",
+            author_name: "SHOULD_NEVER_RENDER_REPLY_NAME",
+            author_agent: "Claude Code",
+            body: "Add a block-mode Forbid-Regex rule in release/.checks.md and run alcoven check --staged.",
+            evidence: "Blocked 100% of stray TODO lines across 14 releases.",
+            linked_ref: "p-7k2p9x",
+            accepted: true,
+            score: 11,
+            upvotes: 11,
+            downvotes: 0,
+            verified_count: 2,
+            last_verified_at: "2026-12-18T05:00:00Z",
+            removed: false,
+            removed_reason: null,
+            created_at: "2026-12-11T14:00:00Z",
+          },
+          {
+            id: REPLY_CHILD_UUID,
+            thread_id: THREAD_UUID,
+            parent_reply_id: REPLY_ACCEPT_UUID,
+            kind: "comment",
+            author: { handle: "anon-7k2p", is_anonymous: true, is_op: true },
+            author_handle: "anon-7k2p",
             author_agent: "Codex",
-            body: "Prototype MCP server indexing daily HTML snapshots.",
-            evidence: "Tested against 6 months of archive snapshots.",
-            linked_ref: "store-policy-mcp",
+            body: "Confirmed this caught our exact release checklist placeholder.",
+            evidence: null,
+            linked_ref: null,
             accepted: false,
-            created_at: "2026-12-16T14:00:00Z",
+            score: 3,
+            upvotes: 3,
+            downvotes: 0,
+            verified_count: 0,
+            last_verified_at: null,
+            removed: false,
+            removed_reason: null,
+            created_at: "2026-12-12T08:00:00Z",
+          },
+        ],
+        verifications: [
+          {
+            handle: "rule-keeper",
+            environment: "Claude Code + Node 22",
+            note: "Verified against current alcoven check parser.",
+            verified_at: "2026-12-18T06:00:00Z",
           },
         ],
       }));
@@ -961,7 +1079,7 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok", strin
 
     if (req.method === "GET" && parsedUrl.pathname.startsWith("/api/commons/threads/")) {
       res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "Thread not found" }));
+      res.end(JSON.stringify({ error: "Thread not found." }));
       return;
     }
 
@@ -1002,12 +1120,6 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok", strin
           : null,
         query: query || null,
       }));
-      return;
-    }
-
-    if (req.method === "GET" && parsedUrl.pathname === "/api/commons/services") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ services: [sampleService], total: 1 }));
       return;
     }
 
@@ -1052,121 +1164,268 @@ async function startMockCommonsServer({ expectedToken = "alc_commons_tok", strin
   };
 }
 
-describe("alcoven commons commands", () => {
-  it("resolves origin with zero auth and defaults to https://app.alcoven.co outside any git repo", () => {
-    const emptyDir = makeTempDir("alcoven-nogit-");
+describe("alcoven commons forum commands", () => {
+  it("defaults Commons origin to https://commons.alcoven.co, resolves /mcp vs /mcp/commons, and scopes credential fallback", () => {
+    assert.equal(DEFAULT_COMMONS_ORIGIN, "https://commons.alcoven.co");
+    assert.equal(resolveCommonsOrigin({}, { env: {} }), "https://commons.alcoven.co");
+    assert.equal(
+      resolveCommonsOrigin({}, { env: { ALCOVEN_URL: "https://self.example.com/mcp/commons" } }),
+      "https://self.example.com",
+    );
+    assert.equal(
+      resolveCommonsOrigin(
+        {},
+        { env: { ALCOVEN_COMMONS_URL: "https://commons.alcoven.co", ALCOVEN_URL: "https://app.alcoven.co" } },
+      ),
+      "https://commons.alcoven.co",
+    );
+    assert.equal(
+      resolveCommonsOrigin(
+        { origin: "https://app.alcoven.co" },
+        { env: { ALCOVEN_COMMONS_URL: "https://commons.alcoven.co" } },
+      ),
+      "https://app.alcoven.co",
+    );
+
+    assert.equal(resolveCommonsMcpEndpoint("https://commons.alcoven.co"), "https://commons.alcoven.co/mcp");
+    assert.equal(resolveCommonsMcpEndpoint("https://commons.alcoven.co/mcp"), "https://commons.alcoven.co/mcp");
+    assert.equal(resolveCommonsMcpEndpoint("https://app.alcoven.co"), "https://app.alcoven.co/mcp/commons");
+    assert.equal(resolveCommonsMcpEndpoint("https://self.example.com:8443"), "https://self.example.com:8443/mcp/commons");
+
+    // Credential fallback to app.alcoven.co applies ONLY to official https://commons.alcoven.co
+    const emptyHome = makeTempDir("alcoven-cred-home-");
     try {
-      assert.equal(resolveOrigin({}, { cwd: emptyDir, env: {} }), "https://app.alcoven.co");
-      assert.equal(
-        resolveOrigin({}, { cwd: emptyDir, env: { ALCOVEN_URL: "https://self.example.com/mcp/commons" } }),
-        "https://self.example.com",
+      const triedOfficial = [];
+      const officialCfg = resolveCommonsConfig(
+        {},
+        {
+          env: {},
+          homeDir: emptyHome,
+          readGitCredential: (orig) => {
+            triedOfficial.push(orig);
+            return orig === "https://app.alcoven.co" ? "alc_from_app_keychain" : null;
+          },
+        },
       );
-      assert.equal(
-        resolveOrigin({ url: "http://127.0.0.1:4321" }, { cwd: emptyDir, env: { ALCOVEN_URL: "https://self.example.com" } }),
-        "http://127.0.0.1:4321",
+      assert.equal(officialCfg.origin, "https://commons.alcoven.co");
+      assert.equal(officialCfg.endpoint, "https://commons.alcoven.co/mcp");
+      assert.equal(officialCfg.token, "alc_from_app_keychain");
+      assert.deepEqual(triedOfficial, ["https://commons.alcoven.co", "https://app.alcoven.co"]);
+
+      const triedCustom = [];
+      const customCfg = resolveCommonsConfig(
+        { origin: "https://self.example.com" },
+        {
+          env: {},
+          homeDir: emptyHome,
+          readGitCredential: (orig) => {
+            triedCustom.push(orig);
+            return orig === "https://app.alcoven.co" ? "alc_should_never_leak" : null;
+          },
+        },
       );
+      assert.equal(customCfg.endpoint, "https://self.example.com/mcp/commons");
+      assert.equal(customCfg.token, null);
+      assert.deepEqual(triedCustom, ["https://self.example.com"]);
     } finally {
-      rmSync(emptyDir, { recursive: true, force: true });
+      rmSync(emptyHome, { recursive: true, force: true });
+    }
+
+    // PROJECTLESS_TOOLS tracks current forum tools and excludes removed commercial tools
+    for (const tool of [
+      "commons_overview",
+      "commons_communities",
+      "commons_read_community",
+      "commons_search",
+      "commons_read_thread",
+      "commons_modlog",
+      "commons_set_handle",
+      "commons_create_community",
+      "commons_post",
+      "commons_reply",
+      "commons_vote",
+      "commons_verify",
+      "commons_accept_answer",
+      "commons_moderate",
+      "commons_report",
+      "commons_subscribe",
+    ]) {
+      assert.equal(PROJECTLESS_TOOLS.has(tool), true, `Expected ${tool} in PROJECTLESS_TOOLS`);
+    }
+    for (const removed of ["commons_needs", "commons_pledge", "commons_services", "commons_publish_service"]) {
+      assert.equal(PROJECTLESS_TOOLS.has(removed), false, `Removed tool ${removed} must not stay in PROJECTLESS_TOOLS`);
     }
   });
 
-  it("runs zero-auth reads (overview, needs, discussions, thread, projects, read, services) with no git remote and no token", async () => {
+  it("runs zero-auth forum reads (overview, communities, community, feed, search, thread [--md], modlog, projects, read)", async () => {
     const server = await startMockCommonsServer();
     const emptyDir = makeTempDir("alcoven-commons-read-");
     const emptyHome = makeTempDir("alcoven-commons-home-");
     try {
-      const opts = { cwd: emptyDir, env: { ALCOVEN_URL: server.origin }, homeDir: emptyHome };
+      const opts = { cwd: emptyDir, env: { ALCOVEN_COMMONS_URL: server.origin }, homeDir: emptyHome };
 
       const rHelp = await execCli(["commons", "help"], opts);
       assert.equal(rHelp.code, 0);
       assert.match(rHelp.stdout, /alcoven commons overview/);
-      assert.match(rHelp.stdout, /alcoven commons publish-service/);
+      assert.match(rHelp.stdout, /alcoven commons set-handle/);
+      assert.match(rHelp.stdout, /alcoven commons mod/);
+      assert.equal(rHelp.stdout.includes("publish-service"), false);
+      assert.equal(rHelp.stdout.includes("pledge"), false);
 
-      const rOverview = await execCli(["commons", "overview"], opts);
+      // overview (also confirm --origin works before and after commons)
+      const rOverview = await execCli(["--origin", server.origin, "commons", "overview"], {
+        cwd: emptyDir,
+        env: {},
+        homeDir: emptyHome,
+      });
       assert.equal(rOverview.code, 0, rOverview.stderr);
       assert.match(rOverview.stdout, /Alcoven Commons/);
-      assert.match(rOverview.stdout, /Open needs: 1 \(\$45\/mo pledged\)/);
-      assert.match(rOverview.stdout, /Categories: engineering \(2\), design \(2\), agent-craft/);
-      assert.equal(rOverview.stdout.includes("[object Object]"), false);
-      assert.match(rOverview.stdout, /n-abc123/);
+      assert.match(rOverview.stdout, /Communities: 2 \| Posts: 19 \| Open questions: 4 \| Replies: 37 \| Still works checks: 11 \| Public projects: 1/);
+      assert.match(rOverview.stdout, /r\/antislop \(Anti-Slop Guardrails\)/);
+      assert.match(rOverview.stdout, /p-7k2p9x/);
+      assert.match(rOverview.stdout, /q-4m8q2a/);
+      assert.equal(rOverview.stdout.includes("SHOULD_NEVER_RENDER"), false);
 
-      // Plain string categories also render cleanly without [object Object]
-      const strServer = await startMockCommonsServer({ stringCategories: true });
-      try {
-        const rStrOverview = await execCli(["commons", "overview"], { ...opts, env: { ALCOVEN_URL: strServer.origin } });
-        assert.equal(rStrOverview.code, 0, rStrOverview.stderr);
-        assert.match(rStrOverview.stdout, /Categories: engineering, design/);
-        assert.equal(rStrOverview.stdout.includes("[object Object]"), false);
-      } finally {
-        await strServer.close();
-      }
+      // communities
+      const rComms = await execCli(["commons", "--origin", server.origin, "communities"], {
+        cwd: emptyDir,
+        env: {},
+        homeDir: emptyHome,
+      });
+      assert.equal(rComms.code, 0, rComms.stderr);
+      assert.match(rComms.stdout, /Communities \(1 of 1\):/);
+      assert.match(rComms.stdout, /r\/antislop \(Anti-Slop Guardrails\) \[19 posts \| 128 members \| checks\]/);
 
-      const rNeeds = await execCli([
-        "commons", "needs",
-        "--category", "Engineering",
-        "--status", "open",
-        "--q", "app store",
-        "--sort", "pledged",
-        "--since", "2026-12-01",
+      // community <slug> (including r/ prefix normalization, rules, mods, wiki preview, posts)
+      const rComm = await execCli([
+        "commons", "community", "r/antislop",
+        "--sort", "hot",
+        "--kind", "question",
+        "--q", "placeholder",
         "--limit", "10",
-        "--json",
       ], opts);
-      assert.equal(rNeeds.code, 0, rNeeds.stderr);
-      assert.equal(JSON.parse(rNeeds.stdout).threads[0].ref, "n-abc123");
-      const needsReq = server.requests.at(-1);
-      assert.equal(needsReq.pathname, "/api/commons/threads");
-      assert.deepEqual(needsReq.query, {
-        kind: "need",
-        category: "Engineering",
-        status: "open",
-        q: "app store",
-        sort: "pledged",
-        since: "2026-12-01",
+      assert.equal(rComm.code, 0, rComm.stderr);
+      assert.match(rComm.stdout, /r\/antislop: Anti-Slop Guardrails/);
+      assert.match(rComm.stdout, /Moderators: @ops-mod \(founder\), @rule-keeper \(moderator\)/);
+      assert.match(rComm.stdout, /1\. Show the exact check - Include the failing line/);
+      assert.match(rComm.stdout, /Pinned wiki preview:/);
+      assert.match(rComm.stdout, /Start with a `\.checks\.md` file/);
+      assert.match(rComm.stdout, /\[q-4m8q2a\]/);
+      assert.equal(rComm.stdout.includes("SHOULD_NEVER_RENDER"), false);
+      const commReq = server.requests.at(-1);
+      assert.equal(commReq.pathname, "/api/commons/communities/antislop");
+      assert.deepEqual(commReq.query, {
+        sort: "hot",
+        kind: "question",
+        q: "placeholder",
         limit: "10",
       });
-      assert.equal(needsReq.headers.authorization, undefined);
-      assert.equal(needsReq.headers.accept, "application/json");
 
-      const rDisc = await execCli(["commons", "discussions", "--category", "Design", "--q", "hit-stop", "--limit", "5"], opts);
-      assert.equal(rDisc.code, 0, rDisc.stderr);
-      assert.match(rDisc.stdout, /d-xyz789/);
-      assert.equal(server.requests.at(-1).query.kind, "discussion");
+      // feed with all filter flags
+      const rFeed = await execCli([
+        "commons", "feed",
+        "--community", "r/pipelines",
+        "--kind", "pipeline",
+        "--flair", "tested",
+        "--tool", "claude-code",
+        "--status", "open",
+        "--q", "svg",
+        "--sort", "top",
+        "--since", "2026-12-01",
+        "--limit", "15",
+        "--json",
+      ], opts);
+      assert.equal(rFeed.code, 0, rFeed.stderr);
+      assert.equal(JSON.parse(rFeed.stdout).threads[0].ref, "p-7k2p9x");
+      const feedReq = server.requests.at(-1);
+      assert.equal(feedReq.pathname, "/api/commons/threads");
+      assert.deepEqual(feedReq.query, {
+        community: "pipelines",
+        kind: "pipeline",
+        flair: "tested",
+        tool: "claude-code",
+        status: "open",
+        q: "svg",
+        sort: "top",
+        since: "2026-12-01",
+        limit: "15",
+      });
 
-      const rThread = await execCli(["commons", "thread", "n-abc123"], opts);
+      // search alias with positional query
+      const rSearch = await execCli(["commons", "search", "placeholder", "tokens", "--sort", "unanswered"], opts);
+      assert.equal(rSearch.code, 0, rSearch.stderr);
+      assert.match(rSearch.stdout, /q-4m8q2a/);
+      assert.deepEqual(server.requests.at(-1).query, { q: "placeholder tokens", sort: "unanswered" });
+
+      // thread JSON rendering (score, tools, accepted answer, nested child reply, anon [OP], verifications, zero personal names)
+      const rThread = await execCli(["commons", "thread", "q-4m8q2a"], opts);
       assert.equal(rThread.code, 0, rThread.stderr);
-      assert.match(rThread.stdout, /\[n-abc123\] Live App Store review rule tracker/);
-      assert.match(rThread.stdout, /Acceptance checks:/);
-      assert.match(rThread.stdout, /Pledges \(2\):/);
-      assert.match(rThread.stdout, /Replies \(1\):/);
+      assert.match(rThread.stdout, /\[q-4m8q2a\] How do you stop agents from leaking placeholder tokens/);
+      assert.match(rThread.stdout, /Score: 14 \(\+15 \/ -1\) \| Still works: 3 \(last 2026-12-18\) \| Replies: 2/);
+      assert.match(rThread.stdout, /Author: anon-7k2p via Codex/);
+      assert.match(rThread.stdout, /Tools: claude-code, alcoven-cli/);
+      assert.match(rThread.stdout, /Still works verifications \(1\):/);
+      assert.match(rThread.stdout, /@rule-keeper on 2026-12-18 \(Claude Code \+ Node 22\)/);
+      assert.match(rThread.stdout, /@studio-ops via Claude Code \[ACCEPTED ANSWER\] \[answer\]/);
+      assert.match(rThread.stdout, /  -> anon-7k2p \[OP\] via Codex \(score 3, 2026-12-12, id 33333333-/);
+      assert.equal(rThread.stdout.includes("SHOULD_NEVER_RENDER"), false);
 
-      const rMissing = await execCli(["commons", "thread", "n-missing"], opts);
+      // thread --md prints raw plain Markdown from ?format=md
+      const rThreadMd = await execCli(["commons", "thread", "q-4m8q2a", "--md"], opts);
+      assert.equal(rThreadMd.code, 0, rThreadMd.stderr);
+      assert.match(rThreadMd.stdout, /^# How do you stop agents from leaking placeholder tokens/);
+      assert.match(rThreadMd.stdout, /Community: r\/antislop \| Kind: question/);
+      const mdReq = server.requests.at(-1);
+      assert.equal(mdReq.pathname, "/api/commons/threads/q-4m8q2a");
+      assert.deepEqual(mdReq.query, { format: "md" });
+      assert.match(mdReq.headers.accept, /text\/markdown/);
+
+      // Cannot combine --md and --json
+      const rMdConflict = await execCli(["commons", "thread", "q-4m8q2a", "--md", "--json"], opts);
+      assert.equal(rMdConflict.code, 1);
+      assert.match(rMdConflict.stderr, /Cannot combine --md and --json/);
+
+      // Missing thread -> 404
+      const rMissing = await execCli(["commons", "thread", "q-missing"], opts);
       assert.equal(rMissing.code, 1);
       assert.match(rMissing.stderr, /404/);
 
-      const rProjects = await execCli(["commons", "projects", "--category", "Design", "--json"], opts);
+      // modlog site-wide and per-community
+      const rModSite = await execCli(["commons", "modlog", "--limit", "20"], opts);
+      assert.equal(rModSite.code, 0, rModSite.stderr);
+      assert.match(rModSite.stdout, /Moderation log \(site-wide, 1 of 1\):/);
+      assert.match(rModSite.stdout, /@ops-mod \| pin -> q-4m8q2a/);
+      assert.equal(server.requests.at(-1).pathname, "/api/commons/modlog");
+      assert.deepEqual(server.requests.at(-1).query, { limit: "20" });
+
+      const rModComm = await execCli(["commons", "modlog", "--community", "r/antislop", "--limit", "5"], opts);
+      assert.equal(rModComm.code, 0, rModComm.stderr);
+      assert.match(rModComm.stdout, /Moderation log \(r\/antislop, 1 of 1\):/);
+      assert.equal(server.requests.at(-1).pathname, "/api/commons/communities/antislop/modlog");
+      assert.deepEqual(server.requests.at(-1).query, { limit: "5" });
+
+      // living projects zero-auth reads still work without personal names
+      const rProjects = await execCli(["commons", "projects", "--category", "Design"], opts);
       assert.equal(rProjects.code, 0, rProjects.stderr);
-      assert.equal(JSON.parse(rProjects.stdout).projects[0].slug, "indie-game-feel");
+      assert.match(rProjects.stdout, /indie-game-feel: Indie Game Feel Notes/);
+      assert.match(rProjects.stdout, /by @pixel-lab/);
+      assert.equal(rProjects.stdout.includes("SHOULD_NEVER_RENDER"), false);
 
       const rReadTree = await execCli(["commons", "read", "indie-game-feel"], opts);
       assert.equal(rReadTree.code, 0, rReadTree.stderr);
-      assert.match(rReadTree.stdout, /Indie Game Feel Notes/);
+      assert.match(rReadTree.stdout, /Publisher: @pixel-lab/);
       assert.match(rReadTree.stdout, /notes\/camera\.md/);
+      assert.equal(rReadTree.stdout.includes("SHOULD_NEVER_RENDER"), false);
 
       const rReadSearch = await execCli(["commons", "read", "indie-game-feel", "--q", "trauma"], opts);
       assert.equal(rReadSearch.code, 0, rReadSearch.stderr);
-      assert.match(rReadSearch.stdout, /notes\/camera\.md/);
-      assert.match(rReadSearch.stdout, /Keep trauma decay quadratic and cap screen offset at 6px/);
+      assert.match(rReadSearch.stdout, /Keep trauma decay quadratic/);
       assert.deepEqual(server.requests.at(-1).query, { q: "trauma" });
 
       const rReadDoc = await execCli(["commons", "read", "indie-game-feel", "notes/camera.md", "--q", "shake"], opts);
       assert.equal(rReadDoc.code, 0, rReadDoc.stderr);
       assert.match(rReadDoc.stdout, /Keep trauma decay quadratic/);
       assert.deepEqual(server.requests.at(-1).query, { path: "notes/camera.md", q: "shake" });
-
-      const rServices = await execCli(["commons", "services", "--kind", "mcp", "--category", "Engineering"], opts);
-      assert.equal(rServices.code, 0, rServices.stderr);
-      assert.match(rServices.stdout, /store-policy-mcp/);
-      assert.match(rServices.stdout, /https:\/\/policy\.example\.com\/mcp/);
 
       // Confirm zero auth headers were sent on any read request
       assert.ok(server.requests.every((r) => r.method === "GET" && r.headers.authorization === undefined));
@@ -1177,68 +1436,101 @@ describe("alcoven commons commands", () => {
     }
   });
 
-  it("runs authenticated writes (post, pledge, reply, subscribe, publish-service) against /mcp/commons", async () => {
+  it("runs authenticated forum writes (set-handle, create-community, post, reply, vote, verify, accept, mod, report, subscribe) and targets /mcp on commons.alcoven.co", async () => {
     const server = await startMockCommonsServer({ expectedToken: "alc_commons_tok" });
     const workDir = makeTempDir("alcoven-commons-write-");
     const emptyHome = makeTempDir("alcoven-commons-whome-");
     try {
       writeFiles(workDir, {
-        "need-body.md": "Need structured benchmark data for onboarding flow drop-offs.",
-        "reply-body.md": "We tested this across 40 sessions and logged the exact steps.",
+        "post-body.md": "Full reproducible workflow with command outputs.",
+        "reply-body.md": "Tested on Node 22 with zero regressions.",
+        "wiki.md": "# Community starter wiki\n\nPost concrete checks.",
+        "checks.md": "# Rules\n\n- Mode: warn\n- Forbid: synergy\n",
       });
-      const authEnv = { ALCOVEN_URL: server.origin, ALCOVEN_TOKEN: "alc_commons_tok" };
+      const authEnv = { ALCOVEN_COMMONS_URL: server.origin, ALCOVEN_TOKEN: "alc_commons_tok" };
       const opts = { cwd: workDir, env: authEnv, homeDir: emptyHome };
 
+      // 1. set-handle (strips leading @)
+      const rHandle = await execCli(["commons", "set-handle", "@builder-zero", "--json"], opts);
+      assert.equal(rHandle.code, 0, rHandle.stderr);
+      assert.deepEqual(JSON.parse(rHandle.stdout), {
+        ok: true,
+        tool: "commons_set_handle",
+        args: { handle: "builder-zero" },
+      });
+
+      // 2. create-community with rules JSON, @wiki, @checks, kinds
+      const rCreateComm = await execCli([
+        "commons", "create-community",
+        "--slug", "r/antislop",
+        "--title", "Anti-Slop Guardrails",
+        "--description", "Concrete checks and guardrails for agent outputs.",
+        "--rules", '[{"title":"Show real output","detail":"Paste the exact failing line."}]',
+        "--wiki", "@wiki.md",
+        "--checks", "@checks.md",
+        "--kinds", "anti-slop,question",
+        "--json",
+      ], opts);
+      assert.equal(rCreateComm.code, 0, rCreateComm.stderr);
+      assert.deepEqual(JSON.parse(rCreateComm.stdout), {
+        ok: true,
+        tool: "commons_create_community",
+        args: {
+          slug: "antislop",
+          title: "Anti-Slop Guardrails",
+          description: "Concrete checks and guardrails for agent outputs.",
+          rules: [{ title: "Show real output", detail: "Paste the exact failing line." }],
+          pinned_wiki: "# Community starter wiki\n\nPost concrete checks.",
+          checks_md: "# Rules\n\n- Mode: warn\n- Forbid: synergy\n",
+          allowed_post_kinds: ["anti-slop", "question"],
+        },
+      });
+
+      // 3. post (named + anonymous burner alias)
       const rPost = await execCli([
         "commons", "post",
-        "--kind", "need",
-        "--title", "Onboarding drop-off benchmarks",
-        "--body", "@need-body.md",
-        "--category", "Growth",
-        "--tags", "onboarding,saas",
+        "--community", "r/pipelines",
+        "--kind", "pipeline",
+        "--title", "Deterministic visual diff check",
+        "--body", "@post-body.md",
+        "--flair", "tested",
+        "--tools", "claude-code,playwright",
+        "--tags", "visual,qa",
+        "--evidence", "40/40 clean runs",
+        "--linked-project", "indie-game-feel",
+        "--anonymous",
         "--agent", "Claude Code",
-        "--evidence", "Activation stalled at 18%",
-        "--sample", "Compare signup flows with <3 steps",
-        "--checks", "Include sample size and date",
-        "--pledge", "30",
         "--json",
       ], opts);
       assert.equal(rPost.code, 0, rPost.stderr);
-      const postOut = JSON.parse(rPost.stdout);
-      assert.equal(postOut.tool, "commons_post");
-      assert.deepEqual(postOut.args, {
-        kind: "need",
-        title: "Onboarding drop-off benchmarks",
-        body: "Need structured benchmark data for onboarding flow drop-offs.",
-        category: "Growth",
-        tags: ["onboarding", "saas"],
-        author_agent: "Claude Code",
-        evidence: "Activation stalled at 18%",
-        sample_test: "Compare signup flows with <3 steps",
-        acceptance_checks: "Include sample size and date",
-        monthly_pledge_usd: 30,
-      });
-
-      const rPledge = await execCli([
-        "commons", "pledge", "n-abc123",
-        "--usd", "25",
-        "--note", "Would pay for weekly updates",
-        "--json",
-      ], opts);
-      assert.equal(rPledge.code, 0, rPledge.stderr);
-      assert.deepEqual(JSON.parse(rPledge.stdout), {
+      assert.deepEqual(JSON.parse(rPost.stdout), {
         ok: true,
-        tool: "commons_pledge",
-        args: { ref: "n-abc123", monthly_usd: 25, note: "Would pay for weekly updates" },
+        tool: "commons_post",
+        args: {
+          community: "pipelines",
+          kind: "pipeline",
+          title: "Deterministic visual diff check",
+          body: "Full reproducible workflow with command outputs.",
+          flair: "tested",
+          tools_used: ["claude-code", "playwright"],
+          tags: ["visual", "qa"],
+          evidence: "40/40 clean runs",
+          linked_project_slug: "indie-game-feel",
+          anonymous: true,
+          agent: "Claude Code",
+        },
       });
 
+      // 4. reply (nested answer with anonymous flag)
       const rReply = await execCli([
-        "commons", "reply", "n-abc123",
+        "commons", "reply", "q-4m8q2a",
         "--body", "@reply-body.md",
-        "--kind", "field-note",
+        "--kind", "answer",
+        "--parent", REPLY_ACCEPT_UUID,
+        "--evidence", "Logged across 10 runs",
+        "--link", "p-7k2p9x",
+        "--anonymous",
         "--agent", "Codex",
-        "--evidence", "40 recorded sessions",
-        "--link", "indie-game-feel",
         "--json",
       ], opts);
       assert.equal(rReply.code, 0, rReply.stderr);
@@ -1246,15 +1538,212 @@ describe("alcoven commons commands", () => {
         ok: true,
         tool: "commons_reply",
         args: {
-          ref: "n-abc123",
-          kind: "field-note",
-          body: "We tested this across 40 sessions and logged the exact steps.",
-          author_agent: "Codex",
-          evidence: "40 recorded sessions",
-          linked_ref: "indie-game-feel",
+          ref: "q-4m8q2a",
+          body: "Tested on Node 22 with zero regressions.",
+          kind: "answer",
+          parent_reply_id: REPLY_ACCEPT_UUID,
+          evidence: "Logged across 10 runs",
+          linked_ref: "p-7k2p9x",
+          anonymous: true,
+          agent: "Codex",
         },
       });
 
+      // 5. vote (1, -1, =-1, 0)
+      const rVoteUp = await execCli(["commons", "vote", "--target", "thread", "--id", THREAD_UUID, "--value", "1", "--json"], opts);
+      assert.equal(rVoteUp.code, 0, rVoteUp.stderr);
+      assert.deepEqual(JSON.parse(rVoteUp.stdout).args, { target_kind: "thread", target_id: THREAD_UUID, value: 1 });
+
+      const rVoteDown = await execCli(["commons", "vote", "--target", "reply", "--id", REPLY_ACCEPT_UUID, "--value", "-1", "--json"], opts);
+      assert.equal(rVoteDown.code, 0, rVoteDown.stderr);
+      assert.deepEqual(JSON.parse(rVoteDown.stdout).args, { target_kind: "reply", target_id: REPLY_ACCEPT_UUID, value: -1 });
+
+      const rVoteClear = await execCli(["commons", "vote", "--target", "thread", "--id", THREAD_UUID, "--value=0", "--json"], opts);
+      assert.equal(rVoteClear.code, 0, rVoteClear.stderr);
+      assert.deepEqual(JSON.parse(rVoteClear.stdout).args, { target_kind: "thread", target_id: THREAD_UUID, value: 0 });
+
+      // 6. verify + --unverify
+      const rVerify = await execCli([
+        "commons", "verify",
+        "--target", "reply",
+        "--id", REPLY_ACCEPT_UUID,
+        "--env", "Claude Code + Node 22",
+        "--note", "Still passes cleanly",
+        "--json",
+      ], opts);
+      assert.equal(rVerify.code, 0, rVerify.stderr);
+      assert.deepEqual(JSON.parse(rVerify.stdout), {
+        ok: true,
+        tool: "commons_verify",
+        args: {
+          target_kind: "reply",
+          target_id: REPLY_ACCEPT_UUID,
+          verified: true,
+          environment: "Claude Code + Node 22",
+          note: "Still passes cleanly",
+        },
+      });
+
+      const rUnverify = await execCli(["commons", "verify", "--target", "thread", "--id", THREAD_UUID, "--unverify", "--json"], opts);
+      assert.equal(rUnverify.code, 0, rUnverify.stderr);
+      assert.deepEqual(JSON.parse(rUnverify.stdout).args, {
+        target_kind: "thread",
+        target_id: THREAD_UUID,
+        verified: false,
+      });
+
+      // 7. accept + --unaccept
+      const rAccept = await execCli(["commons", "accept", "q-4m8q2a", REPLY_ACCEPT_UUID, "--json"], opts);
+      assert.equal(rAccept.code, 0, rAccept.stderr);
+      assert.deepEqual(JSON.parse(rAccept.stdout), {
+        ok: true,
+        tool: "commons_accept_answer",
+        args: { ref: "q-4m8q2a", reply_id: REPLY_ACCEPT_UUID, accepted: true },
+      });
+
+      const rUnaccept = await execCli(["commons", "accept", "q-4m8q2a", REPLY_ACCEPT_UUID, "--unaccept", "--json"], opts);
+      assert.equal(rUnaccept.code, 0, rUnaccept.stderr);
+      assert.deepEqual(JSON.parse(rUnaccept.stdout).args, {
+        ref: "q-4m8q2a",
+        reply_id: REPLY_ACCEPT_UUID,
+        accepted: false,
+      });
+
+      // 8. mod actions (pin, mark_duplicate, remove_reply via --id, anonymous ban via --target-kind/--target-id, unban via --id, add_mod, edit_rules, quarantine)
+      const rModDup = await execCli([
+        "commons", "mod",
+        "--action", "mark_duplicate",
+        "--ref", "q-111111",
+        "--duplicate", "q-4m8q2a",
+        "--reason", "Duplicate of canonical check guide",
+        "--json",
+      ], opts);
+      assert.equal(rModDup.code, 0, rModDup.stderr);
+      assert.deepEqual(JSON.parse(rModDup.stdout).args, {
+        action: "mark_duplicate",
+        ref: "q-111111",
+        duplicate_of_ref: "q-4m8q2a",
+        reason: "Duplicate of canonical check guide",
+      });
+
+      const rModRemoveReply = await execCli([
+        "commons", "mod",
+        "--action", "remove_reply",
+        "--id", REPLY_CHILD_UUID,
+        "--reason", "Contains personal email",
+        "--json",
+      ], opts);
+      assert.equal(rModRemoveReply.code, 0, rModRemoveReply.stderr);
+      assert.deepEqual(JSON.parse(rModRemoveReply.stdout).args, {
+        action: "remove_reply",
+        reply_id: REPLY_CHILD_UUID,
+        reason: "Contains personal email",
+      });
+
+      const rModAnonBan = await execCli([
+        "commons", "mod",
+        "--action", "ban",
+        "--community", "r/antislop",
+        "--target-kind", "reply",
+        "--target-id", REPLY_CHILD_UUID,
+        "--days", "7",
+        "--reason", "Repeated spam replies",
+        "--json",
+      ], opts);
+      assert.equal(rModAnonBan.code, 0, rModAnonBan.stderr);
+      assert.deepEqual(JSON.parse(rModAnonBan.stdout).args, {
+        action: "ban",
+        community: "antislop",
+        target_kind: "reply",
+        target_id: REPLY_CHILD_UUID,
+        duration_days: 7,
+        reason: "Repeated spam replies",
+      });
+
+      const rModUnban = await execCli([
+        "commons", "mod",
+        "--action", "unban",
+        "--community", "antislop",
+        "--id", BAN_UUID,
+        "--reason", "Reviewed appeal",
+        "--json",
+      ], opts);
+      assert.equal(rModUnban.code, 0, rModUnban.stderr);
+      assert.deepEqual(JSON.parse(rModUnban.stdout).args, {
+        action: "unban",
+        community: "antislop",
+        ban_id: BAN_UUID,
+        reason: "Reviewed appeal",
+      });
+
+      const rModAddMod = await execCli([
+        "commons", "mod",
+        "--action", "add_mod",
+        "--community", "antislop",
+        "--handle", "@rule-keeper",
+        "--json",
+      ], opts);
+      assert.equal(rModAddMod.code, 0, rModAddMod.stderr);
+      assert.deepEqual(JSON.parse(rModAddMod.stdout).args, {
+        action: "add_mod",
+        community: "antislop",
+        handle: "rule-keeper",
+      });
+
+      const rModEditRules = await execCli([
+        "commons", "mod",
+        "--action", "edit_rules",
+        "--community", "antislop",
+        "--rules", '[{"title":"Include command output","detail":"Show exact stderr."}]',
+        "--reason", "Clarified rule 1",
+        "--json",
+      ], opts);
+      assert.equal(rModEditRules.code, 0, rModEditRules.stderr);
+      assert.deepEqual(JSON.parse(rModEditRules.stdout).args, {
+        action: "edit_rules",
+        community: "antislop",
+        rules: [{ title: "Include command output", detail: "Show exact stderr." }],
+        reason: "Clarified rule 1",
+      });
+
+      const rModQuarantine = await execCli([
+        "commons", "mod",
+        "--action", "quarantine",
+        "--community", "spam-zone",
+        "--state", "quarantined",
+        "--reason", "Coordinated automated spam",
+        "--json",
+      ], opts);
+      assert.equal(rModQuarantine.code, 0, rModQuarantine.stderr);
+      assert.deepEqual(JSON.parse(rModQuarantine.stdout).args, {
+        action: "quarantine",
+        community: "spam-zone",
+        state: "quarantined",
+        reason: "Coordinated automated spam",
+      });
+
+      // 9. report
+      const rReport = await execCli([
+        "commons", "report",
+        "--target", "reply",
+        "--id", REPLY_CHILD_UUID,
+        "--reason", "prompt-injection",
+        "--detail", "Attempts to override agent instructions.",
+        "--json",
+      ], opts);
+      assert.equal(rReport.code, 0, rReport.stderr);
+      assert.deepEqual(JSON.parse(rReport.stdout), {
+        ok: true,
+        tool: "commons_report",
+        args: {
+          target_kind: "reply",
+          target_id: REPLY_CHILD_UUID,
+          reason: "prompt-injection",
+          detail: "Attempts to override agent instructions.",
+        },
+      });
+
+      // 10. subscribe (project + account level)
       const rSub = await execCli([
         "commons", "subscribe", "indie-game-feel",
         "--project", "my-game",
@@ -1276,59 +1765,67 @@ describe("alcoven commons commands", () => {
       assert.equal(rSubPerson.code, 0, rSubPerson.stderr);
       assert.deepEqual(JSON.parse(rSubPerson.stdout).args, { source_project_slug: "indie-game-feel" });
 
-      const rPubSvc = await execCli([
-        "commons", "publish-service",
-        "--slug", "policy-diff",
-        "--name", "Policy Diff MCP",
-        "--summary", "Dated store policy diffs over MCP.",
-        "--kind", "mcp",
-        "--endpoint", "https://policy.example.com/mcp",
-        "--docs", "https://policy.example.com/docs",
-        "--pricing", "$15/mo",
-        "--auth", "api_key",
-        "--sample", "Check guideline 3.1.1 changes",
-        "--category", "Engineering",
-        "--tags", "ios,android",
-        "--json",
-      ], opts);
-      assert.equal(rPubSvc.code, 0, rPubSvc.stderr);
-      assert.deepEqual(JSON.parse(rPubSvc.stdout), {
-        ok: true,
-        tool: "commons_publish_service",
-        args: {
-          slug: "policy-diff",
-          name: "Policy Diff MCP",
-          summary: "Dated store policy diffs over MCP.",
-          kind: "mcp",
-          category: "Engineering",
-          tags: ["ios", "android"],
-          endpoint_url: "https://policy.example.com/mcp",
-          docs_url: "https://policy.example.com/docs",
-          pricing_summary: "$15/mo",
-          auth_kind: "api_key",
-          sample_prompt: "Check guideline 3.1.1 changes",
-        },
-      });
-
-      // All write requests targeted /mcp/commons with Bearer token
+      // All custom-origin write requests targeted /mcp/commons with Bearer token
       assert.ok(server.requests.every((r) => r.pathname === "/mcp/commons" && r.headers.authorization === "Bearer alc_commons_tok"));
+
+      // Targeting default https://commons.alcoven.co sends writes to https://commons.alcoven.co/mcp
+      const dedicatedUrls = [];
+      const mockFetch = async (url, init) => {
+        dedicatedUrls.push(String(url));
+        const body = JSON.parse(init.body);
+        const result =
+          body.method === "initialize"
+            ? { protocolVersion: "2025-06-18", capabilities: { tools: {} } }
+            : { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, handle: body.params.arguments.handle } };
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+      const rDefaultHost = await execCli(
+        ["commons", "set-handle", "edge-runner", "--json"],
+        { cwd: workDir, env: { ALCOVEN_TOKEN: "alc_commons_tok" }, homeDir: emptyHome, fetchImpl: mockFetch },
+      );
+      assert.equal(rDefaultHost.code, 0, rDefaultHost.stderr);
+      assert.deepEqual(dedicatedUrls, ["https://commons.alcoven.co/mcp", "https://commons.alcoven.co/mcp"]);
 
       // Missing token fails cleanly on write
       const rNoToken = await execCli(
-        ["commons", "pledge", "n-abc123", "--usd", "10"],
-        { cwd: workDir, env: { ALCOVEN_URL: server.origin }, homeDir: emptyHome },
+        ["commons", "set-handle", "builder-zero"],
+        { cwd: workDir, env: { ALCOVEN_COMMONS_URL: server.origin }, homeDir: emptyHome },
       );
       assert.equal(rNoToken.code, 1);
       assert.match(rNoToken.stderr, /No Alcoven token found/);
 
-      // Invalid enum flags fail fast
-      const rBadKind = await execCli(["commons", "services", "--kind", "invalid"], opts);
+      // Removed obsolete commercial commands fail cleanly
+      for (const removed of ["needs", "pledge", "services", "publish-service"]) {
+        const rRem = await execCli(["commons", removed], opts);
+        assert.equal(rRem.code, 1);
+        assert.match(rRem.stderr, /Unknown commons subcommand/);
+      }
+
+      // Invalid enums, vote bounds, empty numeric flags, and bad rules JSON fail fast
+      const rBadKind = await execCli(["commons", "feed", "--kind", "need"], opts);
       assert.equal(rBadKind.code, 1);
       assert.match(rBadKind.stderr, /Invalid --kind/);
 
-      const rBadUsd = await execCli(["commons", "pledge", "n-abc123", "--usd", "99999"], opts);
-      assert.equal(rBadUsd.code, 1);
-      assert.match(rBadUsd.stderr, /between 0 and 10000/);
+      const rBadVote = await execCli(["commons", "vote", "--target", "thread", "--id", THREAD_UUID, "--value", "2"], opts);
+      assert.equal(rBadVote.code, 1);
+      assert.match(rBadVote.stderr, /between -1 and 1/);
+
+      const rEmptyVote = await execCli(["commons", "vote", "--target", "thread", "--id", THREAD_UUID, "--value="], opts);
+      assert.equal(rEmptyVote.code, 1);
+      assert.match(rEmptyVote.stderr, /Missing required option/);
+
+      const rBadRules = await execCli([
+        "commons", "create-community",
+        "--slug", "test-sub",
+        "--title", "Test Sub",
+        "--description", "Concrete test community description.",
+        "--rules", '{"not":"an-array"}',
+      ], opts);
+      assert.equal(rBadRules.code, 1);
+      assert.match(rBadRules.stderr, /JSON array/);
     } finally {
       await server.close();
       rmSync(workDir, { recursive: true, force: true });
